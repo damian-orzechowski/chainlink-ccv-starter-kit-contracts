@@ -206,7 +206,10 @@ make update-storage-locations CHAIN=sepolia TAG=$TAG RPC_URL=$SEPOLIA_RPC_URL OU
   permits the depth-1 fast path. One value per verifier, **not per lane** —
   you cannot run one destination on the fast path and another on full finality from the
   same verifier. Enforced on the outbound `getFee` call, so a disallowed finality fails at
-  quote time.
+  quote time. The script reads the verifier's current value first and refuses to run when
+  it sets one of the codec's reserved bits 17-31: the `allowedFinality` block has no field
+  for them, so the staged value would clear them. `ALLOW_CLEAR_RESERVED_FINALITY_BITS=true`
+  clears them deliberately.
 - **`UpdateStorageLocations`** — the operator's own aggregator endpoint URL(s). Callable
   **only by the `storageLocationsAdmin`**, not the owner — the sole exception to
   owner-gating in this directory. Writing an empty list clears the on-chain record, which

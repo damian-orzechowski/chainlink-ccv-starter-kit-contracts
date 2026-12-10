@@ -47,6 +47,9 @@ import {console2} from "forge-std/console2.sol";
 /// Usage:
 ///   forge script script/governance/SnapshotOperator.s.sol --sig "run(string)" sepolia --rpc-url $SEPOLIA_RPC_URL
 contract SnapshotOperator is BaseScript {
+  string public constant RESERVED_BITS_ERROR =
+    " sets reserved bits 17-31; the allowedFinality config block cannot express them, so the snapshot would drop them";
+
   function run(
     string calldata chainAlias
   ) external {
@@ -169,15 +172,16 @@ contract SnapshotOperator is BaseScript {
       CommitteeVerifier verifier = CommitteeVerifier(deployment.verifiers[i].addr);
       CommitteeVerifier.DynamicConfig memory dynamicConfig = verifier.getDynamicConfig();
       bytes4 finality = verifier.getAllowedFinalityConfig();
-      if (FinalityConfigLib.hasReservedBits(finality)) {
-        console2.log(
-          string.concat(
-            "  NOTE verifier ",
-            ConfigLib.tagToString(deployment.verifiers[i].versionTag),
-            " allowedFinality sets reserved bits; only the two assigned fields are recorded"
-          )
-        );
-      }
+      require(
+        !FinalityConfigLib.hasReservedBits(finality),
+        string.concat(
+          "SnapshotOperator: verifier ",
+          ConfigLib.tagToString(deployment.verifiers[i].versionTag),
+          " on-chain allowedFinality ",
+          ConfigLib.tagToString(finality),
+          RESERVED_BITS_ERROR
+        )
+      );
       operator.verifiers[i].versionTag = deployment.verifiers[i].versionTag;
       operator.verifiers[i].allowedFinality = FinalityConfigLib.decode(finality);
       operator.verifiers[i].storageLocations = verifier.getStorageLocations();

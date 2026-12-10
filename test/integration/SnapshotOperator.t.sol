@@ -152,6 +152,23 @@ contract SnapshotOperatorTest is CommitteeVerifierSetup {
     assertEq(reloaded.verifiers[0].allowedFinality.minBlockDepth, 7, "depth round-trips");
   }
 
+  function test_snapshot_revertsWhenAllowedFinalitySetsReservedBits() public {
+    verifier.setAllowedFinalityConfig(bytes4(0x00030005));
+    Types.Deployment memory deployment = _deployment();
+    vm.expectRevert(
+      bytes(
+        string.concat(
+          "SnapshotOperator: verifier ",
+          ConfigLib.tagToString(VERSION_TAG),
+          " on-chain allowedFinality 0x00030005",
+          script.RESERVED_BITS_ERROR()
+        )
+      )
+    );
+    // forge-lint: disable-next-line(unused-return)
+    script.snapshot(deployment);
+  }
+
   /// @dev The two governance scripts must agree on the same role surface: a snapshot
   ///      taken from a chain, promoted as-is, must make `DriftCheck` report clean.
   ///      If one script grows a field the other ignores, this fails.

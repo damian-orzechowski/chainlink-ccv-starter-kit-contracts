@@ -179,7 +179,10 @@ the destination has already acted on the message. `{}` is the safe default.
 The scripts encode the block into the FinalityCodec `bytes4` the verifier stores — the
 `safe` flag at bit 16, the depth in the low 16 bits (1..65535) — so a config value can
 never set one of the codec's reserved bits 17-31. Drift output prints both the hex and
-its reading in words, so a value set by other tooling is legible too.
+its reading in words, so a value set by other tooling is legible too. The block has no
+field for a reserved bit, so both commands stop at an on-chain value that sets one:
+`make snapshot` refuses to record it, and `make set-finality-config` refuses to overwrite
+it unless `ALLOW_CLEAR_RESERVED_FINALITY_BITS=true`.
 
 The cap is enforced on the **source**, at quote time: a disallowed finality fails in the
 verifier's `getFee`; the inbound path never looks at finality. And it applies per

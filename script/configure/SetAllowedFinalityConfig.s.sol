@@ -28,14 +28,42 @@ contract SetAllowedFinalityConfig is BaseScript {
   string public constant WEAK_FINALITY_ERROR =
     "SetAllowedFinalityConfig: below full finality (set ALLOW_WEAK_FINALITY=true to allow a fast path)";
 
+  string public constant RESERVED_BITS_ERROR =
+    "SetAllowedFinalityConfig: on-chain allowedFinality sets reserved bits 17-31; the allowedFinality config block cannot express them, so this call would clear them (set ALLOW_CLEAR_RESERVED_FINALITY_BITS=true to clear them)";
+
   /// @notice Waives the full-finality policy below.
   bool public allowWeakFinality;
+
+  /// @notice Waives the reserved-bits check below.
+  bool public allowClearReservedBits;
 
   /// @notice Sets the waiver directly, for tests and callers that never reach `run()`.
   function setAllowWeakFinality(
     bool allowed
   ) external {
     allowWeakFinality = allowed;
+  }
+
+  /// @notice Sets the waiver directly, for tests and callers that never reach `run()`.
+  function setAllowClearReservedBits(
+    bool allowed
+  ) external {
+    allowClearReservedBits = allowed;
+  }
+
+  /// @notice Reverts when the verifier's current value sets a reserved bit, unless waived.
+  /// @dev Every value this script stages has bits 17-31 clear, so staging over such a
+  ///      value clears them.
+  function validateCurrentFinality(
+    address verifier
+  ) public view {
+    bytes4 current = CommitteeVerifier(verifier).getAllowedFinalityConfig();
+    console2.log("  on-chain allowedFinality:", ConfigLib.tagToString(current));
+    console2.log("    a sender may request:", FinalityConfigLib.describe(current));
+    if (FinalityConfigLib.hasReservedBits(current)) {
+      require(allowClearReservedBits, RESERVED_BITS_ERROR);
+      console2.log("  WARN clearing on-chain reserved bits, waived by ALLOW_CLEAR_RESERVED_FINALITY_BITS");
+    }
   }
 
   /// @notice Reverts unless the value is permitted by policy.
@@ -67,6 +95,7 @@ contract SetAllowedFinalityConfig is BaseScript {
   ) external {
     _initOutput(chainAlias);
     allowWeakFinality = vm.envOr("ALLOW_WEAK_FINALITY", false);
+    allowClearReservedBits = vm.envOr("ALLOW_CLEAR_RESERVED_FINALITY_BITS", false);
 
     Types.VerifierConfig memory verifierConfig =
       ConfigLib.verifierConfigByTag(ConfigLib.readOperator(chainAlias), versionTag);
@@ -82,6 +111,7 @@ contract SetAllowedFinalityConfig is BaseScript {
     console2.log("    a sender may request:", FinalityConfigLib.describe(allowedFinality));
 
     validateFinalityPolicy(allowedFinality);
+    validateCurrentFinality(verifier);
 
     _stage(callFor(verifier, allowedFinality));
     _flush(string.concat("set-allowed-finality-config-", ConfigLib.tagToString(versionTag)));
