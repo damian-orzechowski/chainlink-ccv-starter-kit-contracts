@@ -11,7 +11,8 @@ The **only** emergency lever is outbound: `router = 0` for a destination on the 
 make pause-lane LANE=sepolia-to-base_sepolia RPC_URL=$SEPOLIA_RPC_URL OUTPUT_MODE=SAFE SAFE_ADDRESS=0x...
 ```
 
-`PauseLane` reads the destination's current on-chain config, zeroes only the router, and
+`PauseLane` targets the verifier the source resolver currently sends the lane through, and
+prints its address. It reads that verifier's on-chain config, zeroes only the router, and
 skips the call when it is already zero. It then writes `remoteChainConfig.router = 0x0`
 into the lane file so `apply-remote-config` keeps the pause. Commit that change. To
 resume, delete the `router` key from the lane file and run `apply-remote-config`.
@@ -76,6 +77,20 @@ While both verifiers are live they are isolated only if their **signer sets** di
 new `versionTag` does not stop a signature made for one from satisfying the other — see
 [what `versionTag` is, and is not](configuration.md#what-versiontag-is-and-is-not). Rotate
 the committee alongside the verifier if that overlap matters.
+
+### Pausing during a rotation
+
+Between steps 4 and 5 the lane file names the new verifier, but the resolver still sends
+through the old one. `make pause-lane` pauses the old one, because that is where sends go,
+and warns that the new one is still live. While the lane is paused:
+
+- **Step 5 moves sends to the new verifier**, which is not paused. If the lane must stay
+  paused through the cutover, first run `apply-remote-config` for the new tag: the lane
+  file now records `router = 0`, so that pauses the new verifier too.
+- **To resume**, delete the `router` key from the lane file, run `apply-remote-config` for
+  the new tag, then run step 5. Sends resume through the new verifier.
+- **To abandon the rotation**, flip the lane's `versionTag` back to the old tag, delete the
+  `router` key, and run `apply-remote-config` for the old tag.
 
 ## Fee sweeping
 

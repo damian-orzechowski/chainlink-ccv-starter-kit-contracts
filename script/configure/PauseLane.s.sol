@@ -5,14 +5,17 @@ import {BaseScript} from "../../src/lib/BaseScript.sol";
 import {ConfigLib} from "../../src/lib/ConfigLib.sol";
 import {Types} from "../../src/lib/Types.sol";
 import {CommitteeVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/CommitteeVerifier.sol";
+import {VersionedVerifierResolver} from "@chainlink/contracts-ccip/contracts/ccvs/VersionedVerifierResolver.sol";
 import {BaseVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/components/BaseVerifier.sol";
 import {IRouter} from "@chainlink/contracts-ccip/contracts/interfaces/IRouter.sol";
 import {console2} from "forge-std/console2.sol";
 
 /// @title PauseLane
-/// @notice Pauses ONE lane's outbound traffic: zeroes `router` in the source verifier's
-///         remote-chain config for the lane's destination, keeping every other field as
-///         it is on-chain. Skips the call when the destination is already paused, and
+/// @notice Pauses ONE lane's outbound traffic: zeroes `router` for the lane's destination
+///         on the verifier the source resolver routes that destination to, keeping every
+///         other field as it is on-chain. Warns when the routed verifier is not the lane's
+///         versionTag one (a rotation in progress). Skips the call when the destination is
+///         already paused or has no route, and
 ///         records the pause in the lane file either way so `apply-remote-config` does
 ///         not undo it. Requires --rpc-url in BOTH output modes.
 ///
@@ -73,23 +76,40 @@ contract PauseLane is BaseScript {
     Types.Deployment memory deployment
   ) internal {
     string memory chainAlias = lane.source.aliasName;
-    address verifier = ConfigLib.verifierByTag(deployment, lane.versionTag);
-    _assertReachable(verifier, "verifier");
+    address declared = ConfigLib.verifierByTag(deployment, lane.versionTag);
+    _assertReachable(deployment.resolver, "resolver");
+    // The second parameter is unused extraArgs on the interface.
+    address routed =
+      VersionedVerifierResolver(deployment.resolver).getOutboundImplementation(lane.dest.chainSelector, "");
 
     console2.log("[PauseLane] lane:", laneName);
-    console2.log("  source chain / verifier:", chainAlias, verifier);
+    console2.log("  source chain:", chainAlias);
     console2.log("  dest selector:", lane.dest.chainSelector);
+    console2.log("  declared verifier (lane versionTag):", declared);
+    console2.log("  on-chain verifier (resolver route):", routed);
 
-    BaseVerifier.RemoteChainConfigArgs memory current = _currentConfig(verifier, lane.dest.chainSelector);
-    if (address(current.router) == address(0)) {
-      if (current.gasForVerification == 0) {
-        console2.log("[PauseLane] destination never configured on this verifier: outbound already rejects");
-      } else {
-        console2.log("[PauseLane] already paused on-chain: router is zero");
-      }
+    if (routed == address(0)) {
+      console2.log("[PauseLane] the resolver has no outbound route for this destination: outbound already rejects");
     } else {
-      console2.log("[PauseLane] STAGED: router", address(current.router), "-> 0");
-      _stage(callFor(verifier, current));
+      console2.log("  pausing:", routed);
+      if (routed != declared) {
+        console2.log("  WARN declared and on-chain verifiers differ (rotation in progress)");
+        console2.log("    NOT paused:", declared);
+        console2.log("    apply-outbound-implementations would move sends to it.");
+        console2.log("    See docs/src/operations.md, 'Pausing during a rotation'.");
+      }
+      _assertReachable(routed, "verifier");
+      BaseVerifier.RemoteChainConfigArgs memory current = _currentConfig(routed, lane.dest.chainSelector);
+      if (address(current.router) == address(0)) {
+        if (current.gasForVerification == 0) {
+          console2.log("[PauseLane] destination never configured on this verifier: outbound already rejects");
+        } else {
+          console2.log("[PauseLane] already paused on-chain: router is zero");
+        }
+      } else {
+        console2.log("[PauseLane] STAGED: router", address(current.router), "-> 0");
+        _stage(callFor(routed, current));
+      }
     }
     // Reached with nothing staged too, so a stale batch from an earlier run is removed.
     _flush(string.concat("pause-lane-", laneName));
