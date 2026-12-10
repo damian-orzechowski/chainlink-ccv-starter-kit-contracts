@@ -168,19 +168,16 @@ adapter in `config/operator/chains/<alias>.json` → `priceAdapters[]` first (se
 `DeployPriceAdapter` deploys the entry for `TOKEN` with plain `CREATE` and appends it to
 `deployments/<alias>.json` → `priceAdapters[]`. Adapters have no owner and nothing
 mutable, so the entry is the whole configuration: changing a feed or a staleness bound
-means editing the entry and deploying again with `ALLOW_ADAPTER_REPLACE=true` (a token
-already on record otherwise reverts).
+means editing the entry and deploying again with `ALLOW_ADDITIONAL_ADAPTER=true` (a token
+already on record otherwise reverts). The new adapter is appended; earlier adapters for
+the token stay in the record, which lists every adapter deployed.
 
-Because an edit does nothing on chain until the replacement is deployed, two checks keep
-the copies in step:
+`priceAdapters[]` is only what the next `deploy-price-adapter` builds: nothing compares it
+with the record, and editing an entry changes nothing on chain until it is deployed.
 
-- `make validate-config` fails an operator file whose `priceAdapters[]` no longer matches
-  the record: an entry whose args differ from the recorded adapter's (each field is named,
-  declared != recorded), or a recorded token the file no longer declares. A declared entry
-  with nothing recorded yet passes.
-- `make drift` reads each recorded adapter's immutables on chain and reports every field
-  that differs from the record's `args` (a record edited after the deploy, or pointing at
-  the wrong address). An adapter that is neither type counts once.
+`make drift` reads each recorded adapter's immutables on chain and reports every field
+that differs from the record's `args` (a record edited after the deploy, or pointing at
+the wrong address). An adapter that is neither type counts once.
 
 | Requirement | Source file | Revert message |
 |---|---|---|
@@ -195,7 +192,14 @@ only a **warning**, because a testnet feed may simply be stale, but it also catc
 wrong feed address. Until the adapter prices, `getFee` values that token at zero (or
 reverts, with `setRequireAllTokensPriced(true)`).
 
-Deploying does not register the adapter; `make apply-bps-config` does.
+Deploying does not register the adapter. Which verifier uses an adapter is declared on that verifier's entry:
+
+```jsonc
+// config/operator/chains/<alias>.json → verifiers[] → the bps verifier's entry
+"pricedTokens": [{ "token": "0x<wstETH>", "adapter": "0x<the adapter deployed above>" }]
+```
+
+`make apply-bps-config` then registers it on that verifier.
 
 ### BPS fee configuration
 
@@ -211,53 +215,68 @@ already current:
 
 | Call | From | Absent means |
 |---|---|---|
-| `setPriceAdapters` | every adapter in `deployments/<alias>.json` → `priceAdapters[]` | — |
+| `setPriceAdapters` | the verifier entry's `pricedTokens`: each token and the adapter address to use for it | nothing to register (`remove-price-adapter` unregisters) |
 | `setFeeConfig(dest, …)` per lane leaving `CHAIN` under `TAG` | the lane's `bpsFeeConfig` | disabled (flat fee) |
 | `setRequireAllTokensPriced` | the verifier entry's `requireAllTokensPriced` | `false` |
+
+The adapter addresses come from `pricedTokens` alone: the deployment record's
+`priceAdapters[]` says what was deployed and is never read to decide what is registered.
+Each adapter is checked to have code and to price exactly its token before anything is
+staged.
 
 Before building anything it refuses a `TAG` the record does not list as a
 `BpsFeeCommitteeVerifier`, and a lane that enables a policy for a destination the
 verifier has no remote chain config for (`setFeeConfig` would revert). In SAFE mode it
 also checks `SAFE_ADDRESS` is the verifier's current owner. `make validate-config` checks
 the `bpsFeeConfig` bounds (`feeBps <= 10000`, `capUSDCents >= minFeeUSDCents`, a non-zero
-`minFeeUSDCents` when enabled) and rejects bps settings aimed at a verifier recorded as a
-stock `CommitteeVerifier`. `make drift` compares all three against the chain.
+`minFeeUSDCents` when enabled), that each `pricedTokens` entry is `{ token, adapter }`
+with non-zero addresses and no token listed twice, and rejects bps settings aimed at a
+verifier recorded as a stock `CommitteeVerifier`. `make drift` compares all three against
+the chain.
 
 Order on each chain:
 
 1. `make deploy-price-adapter` for each token.
 2. `make deploy-bps-verifier`, then the usual configure steps, `apply-remote-config` first.
-3. `make apply-bps-config`. Re-run it after adding an adapter or editing a `bpsFeeConfig`.
+3. List each token and its adapter under the verifier entry's `pricedTokens`.
+4. `make apply-bps-config`. Re-run it after editing `pricedTokens` or a `bpsFeeConfig`.
+
+To replace an adapter (new feed, staleness or contract kind): edit its `priceAdapters[]`
+entry, deploy with `ALLOW_ADDITIONAL_ADAPTER=true`, put the new address in `pricedTokens`,
+and re-run `apply-bps-config`, which re-points the verifier. The previous adapter stays
+in the record, and a verifier whose `pricedTokens` still names it keeps using it.
 
 ### Retiring a price adapter
 
-`apply-bps-config` only adds or replaces adapters. To stop pricing a token:
+A verifier prices a token only while its entry's `pricedTokens` lists it. To stop:
 
 ```bash
-# 1. delete the token's entry from config/operator/chains/<alias>.json → priceAdapters[]
-#    (make validate-config now fails until step 2 has run)
-# 2. requires: CHAIN, TOKEN, RPC_URL, OUTPUT_MODE (EOA or SAFE + SAFE_ADDRESS)
-make remove-price-adapter CHAIN=sepolia TOKEN=0x... RPC_URL=$SEPOLIA_RPC_URL OUTPUT_MODE=SAFE SAFE_ADDRESS=0x...
+# 1. delete the token from the verifier's pricedTokens in config/operator/chains/<alias>.json
+# 2. requires: CHAIN, TAG, TOKEN, RPC_URL, OUTPUT_MODE (EOA or SAFE + SAFE_ADDRESS)
+make remove-price-adapter CHAIN=sepolia TAG=0x00020001 TOKEN=0x... RPC_URL=$SEPOLIA_RPC_URL OUTPUT_MODE=SAFE SAFE_ADDRESS=0x...
 ```
 
-It stages `setPriceAdapter(TOKEN, address(0))` on **every** recorded
-`BpsFeeCommitteeVerifier` that still points at an adapter for `TOKEN`. There is no `TAG`:
-the record is per chain, and `apply-bps-config` registers every recorded adapter on every
-bps verifier, so a token removed from one verifier only would be put back by the next run.
-Then it drops the token's entry from `deployments/<alias>.json`. The adapter stays deployed
-(it has no owner and nothing to switch off), and its address is logged.
+It stages `setPriceAdapter(TOKEN, address(0))` on the verifier recorded for `TAG`, if that
+verifier still has an adapter for `TOKEN`; a re-run stages nothing. Like `apply-bps-config`
+it acts on one verifier: another bps verifier on the chain keeps pricing the token until
+its own entry drops it. `apply-bps-config` only adds or replaces adapters, so this command
+is the one that unregisters.
 
-The record follows the chain: the entry is dropped only once no bps verifier points at the
-adapter. With `OUTPUT_MODE=EOA` that happens in the same run. With `OUTPUT_MODE=SAFE` the
-batch has not executed yet, so the record is kept (and `make drift` still watches the
-token) — re-run the command after the Safe executes: it stages nothing and drops the entry.
+The command writes no config file. The adapter stays deployed (it has no owner and nothing
+to switch off) and its entry stays in `deployments/<alias>.json`: the record lists what is
+deployed, only the deploy scripts write it, and nothing reads it to decide registration.
+
+- `make drift` expects no adapter on a verifier for a recorded token its `pricedTokens`
+  does not list, and reports the verifier until the unregister is on chain. After a `SAFE`
+  batch, drift is clean once the Safe has executed it.
+- Listing the token again and running `apply-bps-config` registers the adapter again.
 
 | Refusal | Why |
 |---|---|
-| the operator file still declares `TOKEN` | config is the intent; delete the entry first |
-| a verifier with `requireAllTokensPriced` on still has the adapter | `getFee` would revert for every message carrying `TOKEN`; set `ALLOW_UNPRICED=true` to proceed anyway |
-| nothing recorded and nothing registered for `TOKEN` | nothing to remove |
-| `OUTPUT_MODE=SAFE` and `SAFE_ADDRESS` does not own a verifier it stages for | the batch would revert |
+| the verifier entry's `pricedTokens` still lists `TOKEN` | config is the intent; delete the entry first |
+| the verifier has `requireAllTokensPriced` on and still has the adapter | `getFee` would revert for every message carrying `TOKEN`; set `ALLOW_UNPRICED=true` to proceed anyway |
+| `TAG` is not recorded as a `BpsFeeCommitteeVerifier` | a stock verifier has no adapters |
+| `OUTPUT_MODE=SAFE` and `SAFE_ADDRESS` does not own the verifier | the batch would revert |
 
 ## Address determinism
 

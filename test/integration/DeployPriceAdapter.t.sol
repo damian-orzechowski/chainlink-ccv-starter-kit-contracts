@@ -166,6 +166,56 @@ contract DeployPriceAdapterTest is Test {
   //  deployment record: priceAdapters[]
   // ===========================================================================
 
+  function test_record_keepsTwoAdaptersForOneToken() public {
+    string memory path = string.concat(DIR, "adapter-record-two.local.json");
+    Types.Deployment memory d;
+    d.aliasName = "testchain";
+    d.priceAdapters = new Types.PriceAdapterDeployment[](2);
+    d.priceAdapters[0] = _l1Record(address(0xA1));
+    d.priceAdapters[1] = _l1Record(address(0xB1));
+    ConfigLib.writeDeploymentByPath(path, d);
+
+    Types.Deployment memory got = ConfigLib.readDeploymentByPath(path);
+
+    assertEq(got.priceAdapters.length, 2);
+    assertEq(got.priceAdapters[0].addr, address(0xA1));
+    assertEq(got.priceAdapters[1].addr, address(0xB1));
+
+    vm.removeFile(path);
+  }
+
+  function test_record_tokenLookups() public pure {
+    Types.Deployment memory d;
+    d.priceAdapters = new Types.PriceAdapterDeployment[](3);
+    d.priceAdapters[0] = _l1Record(address(0xA1));
+    d.priceAdapters[1] = _l2Record(address(0xA2));
+    d.priceAdapters[2] = _l1Record(address(0xB1));
+
+    assertTrue(ConfigLib.hasPriceAdapterFor(d, TOKEN));
+    assertFalse(ConfigLib.hasPriceAdapterFor(d, address(0x7003)));
+    assertFalse(ConfigLib.priceAdapterTokenSeenBefore(d, 0));
+    assertFalse(ConfigLib.priceAdapterTokenSeenBefore(d, 1));
+    assertTrue(ConfigLib.priceAdapterTokenSeenBefore(d, 2), "TOKEN is already at index 0");
+  }
+
+  function test_record_rejectsADuplicateAdapterAddress() public {
+    string memory path = string.concat(DIR, "adapter-record-dup.local.json");
+    Types.Deployment memory d;
+    d.aliasName = "testchain";
+    d.priceAdapters = new Types.PriceAdapterDeployment[](2);
+    d.priceAdapters[0] = _l1Record(address(0xA1));
+    d.priceAdapters[1] = _l2Record(address(0xA1));
+    ConfigLib.writeDeploymentByPath(path, d);
+
+    vm.expectRevert(
+      bytes(string.concat("ConfigLib: duplicate price adapter address ", vm.toString(address(0xA1)), " in ", path))
+    );
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    reader.readDeployment(path);
+    vm.removeFile(path);
+  }
+
   function test_record_roundTripsPriceAdapters() public {
     string memory path = string.concat(DIR, "adapter-record.local.json");
     Types.Deployment memory d;
@@ -186,7 +236,7 @@ contract DeployPriceAdapterTest is Test {
     assertEq(got.priceAdapters[1].args.sequencerUptimeFeed, SEQUENCER);
     assertEq(got.priceAdapters[1].args.gracePeriod, 3600);
     assertEq(got.priceAdapters[1].encodedArgs, d.priceAdapters[1].encodedArgs);
-    assertEq(ConfigLib.priceAdapterByToken(got, OTHER_TOKEN), address(0xA2));
+    assertTrue(ConfigLib.hasPriceAdapterFor(got, OTHER_TOKEN));
 
     vm.removeFile(path);
   }
@@ -322,7 +372,7 @@ contract DeployPriceAdapterTest is Test {
         string.concat(
           "DeployPriceAdapter: a price adapter for token ",
           vm.toString(TOKEN),
-          " is already recorded for local - set ALLOW_ADAPTER_REPLACE=true to replace it"
+          " is already recorded for local - set ALLOW_ADDITIONAL_ADAPTER=true to deploy another"
         )
       )
     );
@@ -331,87 +381,15 @@ contract DeployPriceAdapterTest is Test {
     harness.record(d, _l1Record(address(0xB1)), false);
   }
 
-  function test_recordAdapter_waiverReplacesInPlace() public view {
+  function test_recordAdapter_waiverAppendsAndKeepsThePrevious() public view {
     Types.Deployment memory d;
     d.aliasName = "local";
     d = harness.record(d, _l1Record(address(0xA1)), false);
     d = harness.record(d, _l1Record(address(0xB1)), true);
 
-    assertEq(d.priceAdapters.length, 1, "replaced, not appended");
-    assertEq(d.priceAdapters[0].addr, address(0xB1));
-  }
-
-  // ===========================================================================
-  //  validate-config: declared vs recorded
-  // ===========================================================================
-
-  function test_declaredVsRecorded_agreeingEntriesPass() public view {
-    assertEq(lib.declaredVsRecordedError(_declaredBoth(), _recordBoth()), "");
-  }
-
-  /// @dev Deploying is the next step after declaring: nothing recorded yet is fine.
-  function test_declaredVsRecorded_undeployedDeclarationPasses() public view {
-    Types.Deployment memory d;
-    d.aliasName = "testchain";
-    assertEq(lib.declaredVsRecordedError(_declaredBoth(), d), "");
-  }
-
-  function test_declaredVsRecorded_editedStalenessFails() public view {
-    Types.PriceAdapterConfig[] memory declared = _declaredBoth();
-    declared[0].usdMaxStaleness = 3600;
-    string memory err = lib.declaredVsRecordedError(declared, _recordBoth());
-
-    assertTrue(vm.contains(err, string.concat("priceAdapters entry for token ", vm.toString(TOKEN))), err);
-    assertTrue(vm.contains(err, "usdMaxStaleness 3600 != 90000"), err);
-    assertTrue(vm.contains(err, "config/deployments/testchain.json"), err);
-    assertTrue(
-      vm.contains(err, string.concat("make deploy-price-adapter CHAIN=testchain TOKEN=", vm.toString(TOKEN))), err
-    );
-    assertFalse(vm.contains(err, vm.toString(OTHER_TOKEN)), "the untouched entry is not reported");
-  }
-
-  function test_declaredVsRecorded_editedFeedsFail() public view {
-    Types.PriceAdapterConfig[] memory declared = _declaredBoth();
-    declared[1].sequencerUptimeFeed = FEED_B;
-    declared[1].rateFeed = FEED_B;
-    string memory err = lib.declaredVsRecordedError(declared, _recordBoth());
-
-    assertTrue(
-      vm.contains(err, string.concat("sequencerUptimeFeed ", vm.toString(FEED_B), " != ", vm.toString(SEQUENCER))), err
-    );
-    assertTrue(vm.contains(err, string.concat("rateFeed ", vm.toString(FEED_B), " != ", vm.toString(FEED_A))), err);
-  }
-
-  function test_declaredVsRecorded_changedContractFails() public view {
-    Types.PriceAdapterConfig[] memory declared = _declaredBoth();
-    declared[0] = _l2Record(address(0)).args;
-    declared[0].token = TOKEN;
-    string memory err = lib.declaredVsRecordedError(declared, _recordBoth());
-    assertTrue(vm.contains(err, "contract WstETHUSDL2PriceAdapter != WstETHUSDPriceAdapter"), err);
-  }
-
-  function test_declaredVsRecorded_droppedDeclarationFails() public view {
-    Types.PriceAdapterConfig[] memory declared = new Types.PriceAdapterConfig[](1);
-    declared[0] = _l1Record(address(0)).args;
-    string memory err = lib.declaredVsRecordedError(declared, _recordBoth());
-
-    assertTrue(vm.contains(err, string.concat("token ", vm.toString(OTHER_TOKEN), " is missing")), err);
-    assertTrue(vm.contains(err, vm.toString(address(0xA2))), "names the recorded adapter");
-    assertTrue(
-      vm.contains(err, string.concat("make remove-price-adapter CHAIN=testchain TOKEN=", vm.toString(OTHER_TOKEN))),
-      "points at the retire command"
-    );
-  }
-
-  /// @dev Every disagreement in one message, so one run shows them all.
-  function test_declaredVsRecorded_reportsEveryToken() public view {
-    Types.PriceAdapterConfig[] memory declared = _declaredBoth();
-    declared[0].usdFeed = FEED_B;
-    declared[1].gracePeriod = 7200;
-    string memory err = lib.declaredVsRecordedError(declared, _recordBoth());
-    assertTrue(vm.contains(err, "usdFeed"), err);
-    assertTrue(vm.contains(err, "gracePeriod 7200 != 3600"), err);
-    assertTrue(vm.contains(err, "; "), "joined");
+    assertEq(d.priceAdapters.length, 2, "appended, previous kept");
+    assertEq(d.priceAdapters[0].addr, address(0xA1));
+    assertEq(d.priceAdapters[1].addr, address(0xB1));
   }
 
   function test_diff_isEmptyForEqualConfigs() public view {
@@ -471,19 +449,6 @@ contract DeployPriceAdapterTest is Test {
   // ===========================================================================
   //  fixtures
   // ===========================================================================
-
-  function _declaredBoth() internal pure returns (Types.PriceAdapterConfig[] memory declared) {
-    declared = new Types.PriceAdapterConfig[](2);
-    declared[0] = _l1Record(address(0)).args;
-    declared[1] = _l2Record(address(0)).args;
-  }
-
-  function _recordBoth() internal pure returns (Types.Deployment memory d) {
-    d.aliasName = "testchain";
-    d.priceAdapters = new Types.PriceAdapterDeployment[](2);
-    d.priceAdapters[0] = _l1Record(address(0xA1));
-    d.priceAdapters[1] = _l2Record(address(0xA2));
-  }
 
   /// @dev Real adapters over mock feeds, recorded exactly as DeployPriceAdapter records them.
   function _deployedBoth() internal returns (Types.Deployment memory d) {
@@ -615,13 +580,6 @@ contract DeployPriceAdapterTest is Test {
 
 /// @dev PriceAdapterLib's comparisons, callable from the test.
 contract PriceAdapterLibHarness {
-  function declaredVsRecordedError(
-    Types.PriceAdapterConfig[] memory declared,
-    Types.Deployment memory deployment
-  ) external pure returns (string memory) {
-    return PriceAdapterLib.declaredVsRecordedError(declared, deployment);
-  }
-
   function diff(
     Types.PriceAdapterConfig memory expected,
     Types.PriceAdapterConfig memory actual
@@ -644,6 +602,12 @@ contract Reader {
     return ConfigLib.readOperatorByPath(path);
   }
 
+  function readDeployment(
+    string memory path
+  ) external view returns (Types.Deployment memory) {
+    return ConfigLib.readDeploymentByPath(path);
+  }
+
   function configByToken(
     Types.OperatorConfig memory op,
     address token
@@ -662,9 +626,9 @@ contract Harness is DeployPriceAdapter {
   function record(
     Types.Deployment memory deployment,
     Types.PriceAdapterDeployment memory entry,
-    bool allowReplace
+    bool allowAdditional
   ) external pure returns (Types.Deployment memory) {
-    _recordAdapter(deployment, entry, allowReplace);
+    _recordAdapter(deployment, entry, allowAdditional);
     return deployment;
   }
 }

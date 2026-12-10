@@ -13,7 +13,8 @@ import {console2} from "forge-std/console2.sol";
 
 /// @title ApplyBpsFeeConfig
 /// @notice Pushes the bps-only settings onto ONE BpsFeeCommitteeVerifier (CHAIN + TAG):
-///           1. setPriceAdapters      — every price adapter in config/deployments/<alias>.json
+///           1. setPriceAdapters      — the verifier entry's `pricedTokens`: each token it
+///                                      prices and the adapter it uses
 ///           2. setFeeConfig          — per lane whose SOURCE is this chain and whose tag is
 ///                                      TAG, the lane's `bpsFeeConfig` keyed by its DEST
 ///           3. setRequireAllTokensPriced — the verifier entry's `requireAllTokensPriced`
@@ -28,7 +29,7 @@ import {console2} from "forge-std/console2.sol";
 ///      up front instead of letting the batch revert.
 ///
 /// @dev Order: adapters first, the strict-pricing switch last, so turning
-///      requireAllTokensPriced on never leaves a window where a token the record prices is
+///      requireAllTokensPriced on never leaves a window where a token the entry prices is
 ///      still unregistered.
 ///
 /// Usage:
@@ -49,18 +50,19 @@ contract ApplyBpsFeeConfig is BaseScript {
     _assertReachable(verifier, "verifier");
     if (outputMode == OutputMode.SAFE) requireExecutorIsCurrentOwner(verifier, outputSafeAddress);
 
-    // The entry must exist (intent precedes the push), and supplies the strict-pricing flag.
+    // The entry must exist (intent precedes the push), and supplies the bps settings.
     ConfigLib.verifierConfigByTag(ConfigLib.readOperator(chainAlias), versionTag);
-    bool requireAll = BpsConfigLib.requireAllTokensPricedFor(BpsConfigLib.readVerifierPolicies(chainAlias), versionTag);
+    BpsConfigLib.VerifierBpsPolicy[] memory policies = BpsConfigLib.readVerifierPolicies(chainAlias);
+    BpsConfigLib.PricedToken[] memory priced = BpsConfigLib.pricedTokensFor(policies, versionTag);
+    bool requireAll = BpsConfigLib.requireAllTokensPricedFor(policies, versionTag);
 
     console2.log("[ApplyBpsFeeConfig] chain:", chainAlias);
     console2.log("  versionTag:", ConfigLib.tagToString(versionTag));
     console2.log("  target verifier:", verifier);
-    console2.log("  recorded price adapters:", deployment.priceAdapters.length);
+    console2.log("  priced tokens:", priced.length);
     console2.log("  requireAllTokensPriced:", requireAll);
 
-    Call[] memory calls =
-      callsFor(verifier, deployment.priceAdapters, BpsConfigLib.readLaneBpsFees(), chainAlias, versionTag, requireAll);
+    Call[] memory calls = callsFor(verifier, priced, BpsConfigLib.readLaneBpsFees(), chainAlias, versionTag, requireAll);
     if (calls.length == 0) console2.log("[ApplyBpsFeeConfig] nothing to do: the verifier already matches config");
     _stageMany(calls);
     _flush(string.concat("apply-bps-fee-config-", chainAlias, "-", ConfigLib.tagToString(versionTag)));
@@ -69,7 +71,7 @@ contract ApplyBpsFeeConfig is BaseScript {
   /// @notice Every call a run would stage, in order, skipping what is already current.
   function callsFor(
     address verifier,
-    Types.PriceAdapterDeployment[] memory adapters,
+    BpsConfigLib.PricedToken[] memory priced,
     BpsConfigLib.LaneBpsFee[] memory laneFees,
     string memory chainAlias,
     bytes4 versionTag,
@@ -80,7 +82,7 @@ contract ApplyBpsFeeConfig is BaseScript {
     uint256 n = 0;
 
     // 1. adapters, as one batched call
-    (address[] memory tokens, IPriceAdapter[] memory toRegister) = adaptersToRegister(verifier, adapters);
+    (address[] memory tokens, IPriceAdapter[] memory toRegister) = adaptersToRegister(verifier, priced);
     if (tokens.length != 0) {
       calls[n++] = Call({
         to: verifier, value: 0, data: abi.encodeCall(BpsFeeCommitteeVerifier.setPriceAdapters, (tokens, toRegister))
@@ -134,29 +136,29 @@ contract ApplyBpsFeeConfig is BaseScript {
       Call({to: verifier, value: 0, data: abi.encodeCall(BpsFeeCommitteeVerifier.setFeeConfig, (destSelector, fee))});
   }
 
-  /// @notice The recorded adapters the verifier does not have registered yet. Each one is
+  /// @notice The declared adapters the verifier does not have registered yet. Each one is
   ///         checked to price exactly its token: setPriceAdapter enforces that too, but a
   ///         reverting batch is a worse place to learn it.
   function adaptersToRegister(
     address verifier,
-    Types.PriceAdapterDeployment[] memory adapters
+    BpsConfigLib.PricedToken[] memory priced
   ) public view returns (address[] memory tokens, IPriceAdapter[] memory toRegister) {
-    tokens = new address[](adapters.length);
-    toRegister = new IPriceAdapter[](adapters.length);
+    tokens = new address[](priced.length);
+    toRegister = new IPriceAdapter[](priced.length);
     uint256 n = 0;
-    for (uint256 i = 0; i < adapters.length; ++i) {
-      address token = adapters[i].args.token;
-      address adapter = adapters[i].addr;
+    for (uint256 i = 0; i < priced.length; ++i) {
+      address token = priced[i].token;
+      address adapter = priced[i].adapter;
       _assertReachable(adapter, "price adapter");
-      address priced = IPriceAdapter(adapter).token();
+      address pricedByAdapter = IPriceAdapter(adapter).token();
       require(
-        priced == token,
+        pricedByAdapter == token,
         string.concat(
-          "ApplyBpsFeeConfig: recorded adapter ",
+          "ApplyBpsFeeConfig: declared adapter ",
           vm.toString(adapter),
           " prices ",
-          vm.toString(priced),
-          ", not its recorded token ",
+          vm.toString(pricedByAdapter),
+          ", not its declared token ",
           vm.toString(token)
         )
       );

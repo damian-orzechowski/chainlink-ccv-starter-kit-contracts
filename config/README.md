@@ -181,6 +181,13 @@ setting pushed on-chain.
       // `make apply-bps-config`. true: getFee reverts for a transferred token with no
       // registered adapter (or a reverting one). Absent = false: such a token counts as zero.
       // "requireAllTokensPriced": false
+
+      // OPTIONAL, BpsFeeCommitteeVerifier only -> setPriceAdapters, applied by
+      // `make apply-bps-config`: each token this verifier prices and the IPriceAdapter it
+      // uses (the address `make deploy-price-adapter` logs and records). Tokens unique per
+      // verifier, both addresses non-zero. Absent = no adapter registered. To stop pricing
+      // a token, delete its entry, then `make remove-price-adapter`.
+      // "pricedTokens": [{ "token": "0x...", "adapter": "0x..." }]
     }
   ],
   "resolver": {
@@ -199,9 +206,11 @@ setting pushed on-chain.
                                         // Applied by ApplyFactoryAllowlistUpdates.
     }
   },
-  // OPTIONAL: price adapters for a BpsFeeCommitteeVerifier, one per token (unique).
+  // OPTIONAL: price adapters to DEPLOY on this chain, one per token (unique).
   // Constructor arguments of an ownerless, immutable contract: DeployPriceAdapter reads
   // the entry for its TOKEN argument. Keys depend on "contract"; any other key is rejected.
+  // Declaring one here registers it nowhere: a verifier uses an adapter only when its
+  // own "pricedTokens" names it.
   "priceAdapters": [
     {
       "contract": "WstETHUSDPriceAdapter",     // Ethereum: one direct wstETH/USD feed
@@ -324,7 +333,7 @@ wrong before anything referenced it — never while it carries traffic).
       "encodedArgs": "0x..."       // abi.encode(dynamicConfig, storageLocations, rmn, versionTag)
     }
   ],
-  "priceAdapters": [               // written by DeployPriceAdapter, one entry per token
+  "priceAdapters": [               // written by DeployPriceAdapter: every adapter deployed
     {
       "contract": "WstETHUSDL2PriceAdapter",
       "address":  "0x...",

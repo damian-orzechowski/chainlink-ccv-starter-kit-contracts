@@ -3,7 +3,6 @@ pragma solidity 0.8.26;
 
 import {BpsConfigLib} from "../../src/lib/BpsConfigLib.sol";
 import {ConfigLib} from "../../src/lib/ConfigLib.sol";
-import {PriceAdapterLib} from "../../src/lib/PriceAdapterLib.sol";
 import {Types} from "../../src/lib/Types.sol";
 import {Script} from "forge-std/Script.sol";
 import {Vm} from "forge-std/Vm.sol";
@@ -17,8 +16,8 @@ import {console2} from "forge-std/console2.sol";
 ///         committee for it, no two lanes declare the same direction, a bidirectional
 ///         pair agrees on the tag and mirrors its selectors, every recorded resolver used
 ///         the repo-wide resolverSalt, every verifier and resolver roles entry names a
-///         non-zero feeAggregator, every recorded price adapter is still declared with
-///         the args it was built from). One [PASS]/[FAIL] line per file, no RPC.
+///         non-zero feeAggregator, every pricedTokens entry is well formed and on a bps
+///         verifier). One [PASS]/[FAIL] line per file, no RPC.
 /// @dev The action scripts parse lazily — a broken file surfaces only when the first
 ///      script touches it, possibly mid-ceremony. This runs the same parses up front.
 ///
@@ -106,30 +105,21 @@ contract BpsConfigLoader {
     }
   }
 
-  /// @notice Each verifier entry's `requireAllTokensPriced`, same target rule.
+  /// @notice Each verifier entry's `requireAllTokensPriced` and `pricedTokens` (shape
+  ///         enforced by the loader), same target rule.
   function checkOperator(
     string calldata path,
     string calldata aliasName
   ) external view {
     BpsConfigLib.VerifierBpsPolicy[] memory policies = BpsConfigLib.readVerifierPoliciesByPath(path);
     for (uint256 i = 0; i < policies.length; ++i) {
-      if (!policies[i].requireAllTokensPriced) continue;
-      BpsConfigLib.requireBpsTargetIfDeclared(aliasName, policies[i].versionTag, "requireAllTokensPriced");
+      if (policies[i].requireAllTokensPriced) {
+        BpsConfigLib.requireBpsTargetIfDeclared(aliasName, policies[i].versionTag, "requireAllTokensPriced");
+      }
+      if (policies[i].pricedTokens.length != 0) {
+        BpsConfigLib.requireBpsTargetIfDeclared(aliasName, policies[i].versionTag, "pricedTokens");
+      }
     }
-  }
-
-  /// @notice `priceAdapters[]` vs the adapters recorded in config/deployments/<alias>.json:
-  ///         an adapter cannot change after deploy, so a declaration that no longer matches
-  ///         its record has silently stopped describing the chain.
-  function checkPriceAdapters(
-    string calldata path,
-    string calldata aliasName
-  ) external view {
-    Types.Deployment memory deployment = ConfigLib.readDeploymentOrEmpty(aliasName);
-    if (deployment.priceAdapters.length == 0) return;
-    string memory err =
-      PriceAdapterLib.declaredVsRecordedError(ConfigLib.readOperatorByPath(path).priceAdapters, deployment);
-    require(bytes(err).length == 0, err);
   }
 }
 
@@ -430,13 +420,7 @@ contract ValidateConfig is Script {
     catch Error(string memory reason) {
       _fail(rel, reason);
     } catch {
-      _fail(rel, "requireAllTokensPriced malformed");
-    }
-    try s_bpsLoader.checkPriceAdapters(path, aliasName) {}
-    catch Error(string memory reason) {
-      _fail(rel, reason);
-    } catch {
-      _fail(rel, "priceAdapters could not be compared with the deployment record");
+      _fail(rel, "requireAllTokensPriced or pricedTokens malformed");
     }
   }
 

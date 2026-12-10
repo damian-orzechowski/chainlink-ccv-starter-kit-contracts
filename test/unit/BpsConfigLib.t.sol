@@ -37,6 +37,11 @@ contract BpsConfigHarness {
 contract BpsConfigLibTest is Test {
   string internal constant DIR = "out/governance/";
   bytes4 internal constant TAG = 0x00010001; // catalogued in config/operator.example.json
+  string internal constant ZERO = "0x0000000000000000000000000000000000000000";
+  string internal constant TOKEN_A = "0x0000000000000000000000000000000000007001";
+  string internal constant TOKEN_B = "0x0000000000000000000000000000000000007002";
+  string internal constant ADAPTER_A = "0x000000000000000000000000000000000000A001";
+  string internal constant ADAPTER_B = "0x000000000000000000000000000000000000a002";
 
   BpsConfigHarness internal harness;
 
@@ -167,7 +172,73 @@ contract BpsConfigLibTest is Test {
       harness.readPolicies("config/operator/chains/sepolia.example.json");
     for (uint256 i = 0; i < policies.length; ++i) {
       assertFalse(policies[i].requireAllTokensPriced);
+      assertEq(policies[i].pricedTokens.length, 0);
     }
+  }
+
+  // ===========================================================================
+  //  operator pricedTokens
+  // ===========================================================================
+
+  function test_pricedTokens_readPerVerifierAndDefaultToEmpty() public {
+    string memory path = _writePolicies(
+      "priced", string.concat(',"pricedTokens":[', _priced(TOKEN_A, ADAPTER_A), ",", _priced(TOKEN_B, ADAPTER_B), "]")
+    );
+    BpsConfigLib.VerifierBpsPolicy[] memory policies = harness.readPolicies(path);
+    vm.removeFile(path);
+
+    assertEq(BpsConfigLib.pricedTokensFor(policies, 0x00010001).length, 0, "absent key is empty");
+    BpsConfigLib.PricedToken[] memory priced = BpsConfigLib.pricedTokensFor(policies, 0x00010002);
+    assertEq(priced.length, 2);
+    assertEq(priced[0].token, vm.parseAddress(TOKEN_A));
+    assertEq(priced[0].adapter, vm.parseAddress(ADAPTER_A));
+    assertEq(BpsConfigLib.adapterFor(priced, vm.parseAddress(TOKEN_B)), vm.parseAddress(ADAPTER_B));
+    assertEq(BpsConfigLib.adapterFor(priced, address(0x7003)), address(0), "unlisted token");
+    assertEq(BpsConfigLib.pricedTokensFor(policies, 0x00010003).length, 0, "no entry is empty");
+  }
+
+  function test_pricedTokens_rejectsADuplicateToken() public {
+    _expectPoliciesRevert(
+      "priced-dup",
+      string.concat(',"pricedTokens":[', _priced(TOKEN_A, ADAPTER_A), ",", _priced(TOKEN_A, ADAPTER_B), "]"),
+      "duplicate pricedTokens token"
+    );
+  }
+
+  function test_pricedTokens_rejectsAZeroAdapter() public {
+    _expectPoliciesRevert(
+      "priced-zero", string.concat(',"pricedTokens":[', _priced(TOKEN_A, ZERO), "]"), "zero adapter in"
+    );
+  }
+
+  function test_pricedTokens_rejectsAZeroToken() public {
+    _expectPoliciesRevert(
+      "priced-zero-token", string.concat(',"pricedTokens":[', _priced(ZERO, ADAPTER_A), "]"), "zero token in"
+    );
+  }
+
+  function test_pricedTokens_rejectsAMissingAdapter() public {
+    _expectPoliciesRevert(
+      "priced-missing",
+      string.concat(',"pricedTokens":[{"token":"', TOKEN_A, '"}]'),
+      "missing .verifiers[1].pricedTokens[0].adapter"
+    );
+  }
+
+  function test_pricedTokens_rejectsAMissingToken() public {
+    _expectPoliciesRevert(
+      "priced-missing-token",
+      string.concat(',"pricedTokens":[{"adapter":"', ADAPTER_A, '"}]'),
+      "missing .verifiers[1].pricedTokens[0].token"
+    );
+  }
+
+  function test_pricedTokens_rejectsAnUnknownKey() public {
+    _expectPoliciesRevert(
+      "priced-unknown",
+      string.concat(',"pricedTokens":[{"token":"', TOKEN_A, '","adapter":"', ADAPTER_A, '","feed":"', ADAPTER_B, '"}]'),
+      "has unknown key 'feed'"
+    );
   }
 
   // ===========================================================================
@@ -263,6 +334,47 @@ contract BpsConfigLibTest is Test {
       assertTrue(vm.contains(reason, reasonFragment), reason);
     }
     vm.removeFile(path);
+  }
+
+  /// @dev Two verifier entries: 0x00010001 plain, 0x00010002 with `extra` appended.
+  function _writePolicies(
+    string memory name,
+    string memory extra
+  ) internal returns (string memory path) {
+    path = string.concat(DIR, "zz-scratch-bps-", name, ".json");
+    vm.writeFile(
+      path,
+      string.concat(
+        '{"alias":"zz-scratch","verifiers":[',
+        _verifierEntry("0x00010001", ""),
+        ",",
+        _verifierEntry("0x00010002", extra),
+        "],",
+        _resolverAndFactory(),
+        "}"
+      )
+    );
+  }
+
+  function _expectPoliciesRevert(
+    string memory name,
+    string memory extra,
+    string memory reasonFragment
+  ) internal {
+    string memory path = _writePolicies(name, extra);
+    try harness.readPolicies(path) {
+      fail("expected the operator file to be rejected");
+    } catch Error(string memory reason) {
+      assertTrue(vm.contains(reason, reasonFragment), reason);
+    }
+    vm.removeFile(path);
+  }
+
+  function _priced(
+    string memory token,
+    string memory adapter
+  ) internal pure returns (string memory) {
+    return string.concat('{"token":"', token, '","adapter":"', adapter, '"}');
   }
 
   function _verifierEntry(

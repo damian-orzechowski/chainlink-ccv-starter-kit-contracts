@@ -197,7 +197,8 @@ can be promoted into `config/operator/chains/<alias>.json` once confirmed. Usefu
 intended roles were never written down.
 
 On a chain with a `BpsFeeCommitteeVerifier`, the snapshot also captures that verifier's
-`requireAllTokensPriced` and rebuilds `priceAdapters[]` from the adapters the verifier uses,
+`requireAllTokensPriced` and its `pricedTokens` (each token it has an adapter for, with
+the adapter's address), and rebuilds `priceAdapters[]` from the adapters the verifier uses,
 read back from each adapter's immutables. The verifier keeps adapters in a mapping it
 cannot list, so only tokens named by the deployment record or the current operator file
 are looked up: an adapter registered by hand for any other token is not captured. Anything
