@@ -203,7 +203,8 @@ library Types {
     // config/operator.json enumerates the tag identities repo-wide; this record maps
     // the deployed ones to addresses.
     VerifierDeployment[] verifiers;
-    // Price adapters for the BpsFeeCommitteeVerifier, one per token.
+    // Every price adapter deployed for the BpsFeeCommitteeVerifier; a token can have more
+    // than one.
     PriceAdapterDeployment[] priceAdapters;
   }
 }

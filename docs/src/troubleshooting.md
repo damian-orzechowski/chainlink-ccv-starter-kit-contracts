@@ -41,6 +41,7 @@ are always **0** clean, **1** finding, **2** could not run.
 | committee threshold too low | threshold ≤ 2/3 of the signer set | raise the threshold, or set `ALLOW_WEAK_COMMITTEE=true` for testnets only |
 | `SetDynamicConfig: verifier feeAggregator is zero` / `SetFeeAggregator: resolver feeAggregator is zero` | the roles entry names no fee aggregator, so every fee withdrawal would revert | set `roles.feeAggregator` (verifier) or `resolver.roles.feeAggregator`, or set `ALLOW_ZERO_FEE_AGGREGATOR=true` to stage a zero deliberately |
 | `WARN allowlistAdmin is ZERO in config: this call CLEARS the on-chain allowlistAdmin` | config has no allowlist admin but the verifier has one | intended: proceed; otherwise set `roles.allowlistAdmin` to keep the admin |
+| `BpsConfigLib: pricedTokens adapter … is not recorded for token …` from `apply-bps-config` | the `pricedTokens` adapter address is not in `config/deployments/<alias>.json` → `priceAdapters[]` for that token | use the address `make deploy-price-adapter` recorded for that token, or deploy the adapter first — see [Price adapters](deploy.md#price-adapters) |
 
 ## Governance checks
 
@@ -49,6 +50,7 @@ are always **0** clean, **1** finding, **2** could not run.
 | `make deployments-check` exit 1 with no records | `deployments.md` on disk does not match `config/` (it still holds another deployment's addresses) | regenerate with `make deployments-doc`; the page reads "No deployments recorded yet" until you deploy |
 | validate-config: `declares the same direction as config/operator/lanes/<other>.json` | two lane files share a source and dest (by alias or by selector), whatever their tags | delete or move out one of them — see [configure § one file per directed lane](configure.md#one-file-per-directed-lane) |
 | `validate-config` fails `zero … feeAggregator` | a `verifiers[]` or `resolver` roles entry names no fee aggregator, so fee withdrawals would revert | set the listed `feeAggregator`, or set `ALLOW_ZERO_FEE_AGGREGATOR=true` to downgrade it to a `WARN` |
+| `validate-config` fails `pricedTokens adapter … is not recorded for token …` | the `pricedTokens` adapter address is not in `config/deployments/<alias>.json` → `priceAdapters[]` for that token | use the address `make deploy-price-adapter` recorded for that token, or deploy the adapter first — see [Price adapters](deploy.md#price-adapters) |
 | drift exit 1 | on-chain state ≠ config | read the script output for `DRIFT_DETECTED` lines; fix config or re-run configure |
 | drift exit 2 | RPC down, missing deployment record, or revert without drift marker | fix infrastructure first — not the same as drift |
 | drift: `has NO CODE at its recorded address` | the chainid matched, so the record does not match the chain: a `--broadcast` deploy whose transaction never landed (the record is written before sending), a deploy against a same-chainid fork, another chain's file copied over, or a hand-edited entry | if the deploy was interrupted, re-run it with `--resume`; otherwise fix or remove the entry in `config/deployments/<alias>.json`. The other contracts on the chain are still checked |

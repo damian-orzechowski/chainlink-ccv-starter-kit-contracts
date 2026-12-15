@@ -885,16 +885,17 @@ library ConfigLib {
       Types.PriceAdapterDeployment memory d = deployment.priceAdapters[i];
       d.addr = vm.parseJsonAddress(json, _adapterEntryKey(i, ".address"));
       require(d.addr != address(0), string.concat("ConfigLib: zero price adapter address in ", path));
+      // A token may repeat (every adapter deployed for it is kept); an address may not.
+      for (uint256 j = 0; j < i; ++j) {
+        require(
+          deployment.priceAdapters[j].addr != d.addr,
+          string.concat("ConfigLib: duplicate price adapter address ", vm.toString(d.addr), " in ", path)
+        );
+      }
       // Parsed strictly: the writer emits every args key, zero where unused.
       Types.PriceAdapterConfig memory a = d.args;
       a.contractName = vm.parseJsonString(json, _adapterEntryKey(i, ".contract"));
       a.token = vm.parseJsonAddress(json, _adapterEntryKey(i, ".args.token"));
-      for (uint256 j = 0; j < i; ++j) {
-        require(
-          deployment.priceAdapters[j].args.token != a.token,
-          string.concat("ConfigLib: duplicate price adapter token ", vm.toString(a.token), " in ", path)
-        );
-      }
       a.rateFeed = vm.parseJsonAddress(json, _adapterEntryKey(i, ".args.rateFeed"));
       a.usdFeed = vm.parseJsonAddress(json, _adapterEntryKey(i, ".args.usdFeed"));
       a.rateMaxStaleness = vm.parseJsonUint(json, _adapterEntryKey(i, ".args.rateMaxStaleness"));
@@ -912,15 +913,26 @@ library ConfigLib {
     return string.concat(".priceAdapters[", vm.toString(index), "]", field);
   }
 
-  /// @notice The price adapter recorded for `token`, or address(0) when none is.
-  function priceAdapterByToken(
+  /// @notice True when the record lists a price adapter for `token`.
+  function hasPriceAdapterFor(
     Types.Deployment memory deployment,
     address token
-  ) internal pure returns (address) {
+  ) internal pure returns (bool) {
     for (uint256 i = 0; i < deployment.priceAdapters.length; ++i) {
-      if (deployment.priceAdapters[i].args.token == token) return deployment.priceAdapters[i].addr;
+      if (deployment.priceAdapters[i].args.token == token) return true;
     }
-    return address(0);
+    return false;
+  }
+
+  /// @notice True when an entry before `index` in the record prices the same token.
+  function priceAdapterTokenSeenBefore(
+    Types.Deployment memory deployment,
+    uint256 index
+  ) internal pure returns (bool) {
+    for (uint256 i = 0; i < index; ++i) {
+      if (deployment.priceAdapters[i].args.token == deployment.priceAdapters[index].args.token) return true;
+    }
+    return false;
   }
 
   function _verifierEntryKey(
