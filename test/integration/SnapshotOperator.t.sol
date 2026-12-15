@@ -152,6 +152,43 @@ contract SnapshotOperatorTest is CommitteeVerifierSetup {
     assertEq(reloaded.verifiers[0].allowedFinality.minBlockDepth, 7, "depth round-trips");
   }
 
+  function test_snapshot_revertsOnceNamingTheVerifierWithReservedBits() public {
+    _deploySecondVerifier();
+    verifierV2.setAllowedFinalityConfig(bytes4(0x00030005));
+    Types.Deployment memory deployment = _twoVerifierDeployment();
+    vm.expectRevert(bytes(string.concat(script.RESERVED_BITS_ERROR(), " verifier 0x00010002 (0x00030005)")));
+    // forge-lint: disable-next-line(unused-return)
+    script.snapshot(deployment);
+  }
+
+  function test_snapshot_revertNamesEveryVerifierWithReservedBits() public {
+    _deploySecondVerifier();
+    verifier.setAllowedFinalityConfig(bytes4(0x00020001));
+    verifierV2.setAllowedFinalityConfig(bytes4(0x00030005));
+    Types.Deployment memory deployment = _twoVerifierDeployment();
+    vm.expectRevert(
+      bytes(
+        string.concat(
+          script.RESERVED_BITS_ERROR(), " verifier 0x00010001 (0x00020001), verifier 0x00010002 (0x00030005)"
+        )
+      )
+    );
+    // forge-lint: disable-next-line(unused-return)
+    script.snapshot(deployment);
+  }
+
+  function test_snapshot_allowDropReservedBits_recordsSafeFlagAndDepth() public {
+    _deploySecondVerifier();
+    verifierV2.setAllowedFinalityConfig(bytes4(0x00030005));
+    script.setAllowDropReservedBits(true);
+    Types.OperatorConfig memory operator = script.snapshot(_twoVerifierDeployment());
+    assertEq(operator.verifiers.length, 2, "both verifiers captured");
+    assertFalse(operator.verifiers[0].allowedFinality.allowSafeTag, "clean verifier: full finality only");
+    assertEq(operator.verifiers[0].allowedFinality.minBlockDepth, 0, "clean verifier: no depth");
+    assertTrue(operator.verifiers[1].allowedFinality.allowSafeTag, "safe flag kept");
+    assertEq(operator.verifiers[1].allowedFinality.minBlockDepth, 5, "depth kept");
+  }
+
   /// @dev The two governance scripts must agree on the same role surface: a snapshot
   ///      taken from a chain, promoted as-is, must make `DriftCheck` report clean.
   ///      If one script grows a field the other ignores, this fails.
@@ -172,5 +209,14 @@ contract SnapshotOperatorTest is CommitteeVerifierSetup {
     deployment.factory = address(factory);
     deployment.resolver = address(resolver);
     deployment.verifiers = _verifiersOf(address(verifier));
+  }
+
+  function _twoVerifierDeployment() internal view returns (Types.Deployment memory deployment) {
+    deployment = _deployment();
+    deployment.verifiers = new Types.VerifierDeployment[](2);
+    deployment.verifiers[0].versionTag = VERSION_TAG;
+    deployment.verifiers[0].addr = address(verifier);
+    deployment.verifiers[1].versionTag = VERSION_TAG_V2;
+    deployment.verifiers[1].addr = address(verifierV2);
   }
 }

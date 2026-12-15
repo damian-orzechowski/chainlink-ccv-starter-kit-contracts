@@ -203,6 +203,18 @@ cannot list, so only tokens named by the deployment record or the current operat
 are looked up: an adapter registered by hand for any other token is not captured. Anything
 the snapshot cannot read from chain keeps its declared entry, with a `NOTE` in the output.
 
+The snapshot fails, unless `ALLOW_DROP_RESERVED_FINALITY_BITS=true`, when a verifier's `allowedFinality` sets one of the codec's reserved
+bits 17-31: the operator schema has no field for them, so the file would understate what
+the verifier accepts. `make drift` prints the value in hex and in words. If the bits were
+set on purpose, check for a newer release of this kit that supports them; otherwise clear
+them (`make set-finality-config` with `ALLOW_CLEAR_RESERVED_FINALITY_BITS=true`) and
+snapshot again. That call writes the operator file's `allowedFinality` to the chain, so
+first make the file's safe flag and depth match the chain's, and check with `make drift`
+that the reserved bits are the only difference. A snapshot taken with
+`ALLOW_DROP_RESERVED_FINALITY_BITS=true` records the safe flag and depth without the
+reserved bits, with a `WARN` per verifier, so its `allowedFinality` block matches. If the
+chain allows a safe flag or a depth, the call also needs `ALLOW_WEAK_FINALITY=true`.
+
 ## These checks are advisory about intent
 
 They compare declared configuration against on-chain state. They cannot tell you the
