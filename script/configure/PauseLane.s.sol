@@ -5,14 +5,17 @@ import {BaseScript} from "../../src/lib/BaseScript.sol";
 import {ConfigLib} from "../../src/lib/ConfigLib.sol";
 import {Types} from "../../src/lib/Types.sol";
 import {CommitteeVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/CommitteeVerifier.sol";
+import {VersionedVerifierResolver} from "@chainlink/contracts-ccip/contracts/ccvs/VersionedVerifierResolver.sol";
 import {BaseVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/components/BaseVerifier.sol";
 import {IRouter} from "@chainlink/contracts-ccip/contracts/interfaces/IRouter.sol";
 import {console2} from "forge-std/console2.sol";
 
 /// @title PauseLane
-/// @notice Pauses ONE lane's outbound traffic: zeroes `router` in the source verifier's
-///         remote-chain config for the lane's destination, keeping every other field as
-///         it is on-chain. Skips the call when the destination is already paused, and
+/// @notice Pauses ONE lane's outbound traffic: zeroes `router` for the lane's destination
+///         on the verifier the source resolver routes that destination to and, when it
+///         differs, on the lane's versionTag verifier, keeping every other field as it is
+///         on-chain. Both calls go in one batch. Skips a verifier whose router for the
+///         destination is already zero, and
 ///         records the pause in the lane file either way so `apply-remote-config` does
 ///         not undo it. Requires --rpc-url in BOTH output modes.
 ///
@@ -73,23 +76,25 @@ contract PauseLane is BaseScript {
     Types.Deployment memory deployment
   ) internal {
     string memory chainAlias = lane.source.aliasName;
-    address verifier = ConfigLib.verifierByTag(deployment, lane.versionTag);
-    _assertReachable(verifier, "verifier");
+    address declared = ConfigLib.verifierByTag(deployment, lane.versionTag);
+    _assertReachable(deployment.resolver, "resolver");
+    // The second parameter is unused extraArgs on the interface.
+    address routed =
+      VersionedVerifierResolver(deployment.resolver).getOutboundImplementation(lane.dest.chainSelector, "");
 
     console2.log("[PauseLane] lane:", laneName);
-    console2.log("  source chain / verifier:", chainAlias, verifier);
+    console2.log("  source chain:", chainAlias);
     console2.log("  dest selector:", lane.dest.chainSelector);
+    console2.log("  declared verifier (lane versionTag):", declared);
+    console2.log("  on-chain verifier (resolver route):", routed);
 
-    BaseVerifier.RemoteChainConfigArgs memory current = _currentConfig(verifier, lane.dest.chainSelector);
-    if (address(current.router) == address(0)) {
-      if (current.gasForVerification == 0) {
-        console2.log("[PauseLane] destination never configured on this verifier: outbound already rejects");
-      } else {
-        console2.log("[PauseLane] already paused on-chain: router is zero");
-      }
+    if (routed == address(0)) {
+      console2.log("[PauseLane] the resolver has no outbound route for this destination");
     } else {
-      console2.log("[PauseLane] STAGED: router", address(current.router), "-> 0");
-      _stage(callFor(verifier, current));
+      _pauseIfLive(routed, lane.dest.chainSelector, "on-chain verifier");
+    }
+    if (declared != routed) {
+      _pauseIfLive(declared, lane.dest.chainSelector, "declared verifier");
     }
     // Reached with nothing staged too, so a stale batch from an earlier run is removed.
     _flush(string.concat("pause-lane-", laneName));
@@ -110,6 +115,28 @@ contract PauseLane is BaseScript {
     vm.writeJson(vm.toString(address(0)), path, ".remoteChainConfig.router");
     console2.log("[PauseLane] lane file updated, router = 0x0:", path);
     console2.log("  commit it: the next apply-remote-config run reads it");
+  }
+
+  /// @dev Stages the pause on `verifier` unless its router for `destChainSelector` is
+  ///      already zero.
+  function _pauseIfLive(
+    address verifier,
+    uint64 destChainSelector,
+    string memory label
+  ) private {
+    _assertReachable(verifier, label);
+    BaseVerifier.RemoteChainConfigArgs memory current = _currentConfig(verifier, destChainSelector);
+    console2.log(string.concat("[PauseLane] ", label, ":"), verifier);
+    if (address(current.router) == address(0)) {
+      if (current.gasForVerification == 0) {
+        console2.log("  destination never configured on this verifier: outbound already rejects");
+      } else {
+        console2.log("  already paused on-chain: router is zero");
+      }
+    } else {
+      console2.log("  STAGED: router", address(current.router), "-> 0");
+      _stage(callFor(verifier, current));
+    }
   }
 
   function _currentConfig(

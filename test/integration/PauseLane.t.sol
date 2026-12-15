@@ -5,6 +5,8 @@ import {PauseLane} from "../../script/configure/PauseLane.s.sol";
 import {BaseScript} from "../../src/lib/BaseScript.sol";
 import {Types} from "../../src/lib/Types.sol";
 import {CommitteeVerifierSetup} from "./CommitteeVerifierSetup.t.sol";
+import {CommitteeVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/CommitteeVerifier.sol";
+import {VersionedVerifierResolver} from "@chainlink/contracts-ccip/contracts/ccvs/VersionedVerifierResolver.sol";
 import {BaseVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/components/BaseVerifier.sol";
 import {IRouter} from "@chainlink/contracts-ccip/contracts/interfaces/IRouter.sol";
 
@@ -183,6 +185,7 @@ contract PauseLaneTest is CommitteeVerifierSetup {
     string memory laneName = "zz-scratch-already-paused";
     string memory batch = _plantStaleBatch(outputAlias, string.concat("pause-lane-", laneName));
     _configureDest(address(0));
+    _routeDestTo(address(verifier));
     // The example lane records router 0x0, so recordPause leaves the scratch copy alone.
     string memory lanePath = _scratchLane("run-already-paused", vm.readFile(EXAMPLE_LANE));
 
@@ -196,5 +199,155 @@ contract PauseLaneTest is CommitteeVerifierSetup {
 
     assertFalse(vm.exists(batch), "stale batch removed rather than left importable");
     vm.removeFile(lanePath);
+  }
+
+  // ---------------------------------------------------------------------------
+  //  run: the verifier paused is the one the resolver routes to
+  // ---------------------------------------------------------------------------
+
+  /// @dev Sets DEST's remote-chain config on `target`, the way apply-remote-config would.
+  function _configureDestOn(
+    CommitteeVerifier target,
+    address router
+  ) internal {
+    BaseVerifier.RemoteChainConfigArgs[] memory args = new BaseVerifier.RemoteChainConfigArgs[](1);
+    args[0] = BaseVerifier.RemoteChainConfigArgs({
+      router: IRouter(router),
+      remoteChainSelector: DEST,
+      allowlistEnabled: true,
+      feeUSDCents: 50,
+      gasForVerification: 200000,
+      payloadSizeBytes: 32
+    });
+    target.applyRemoteChainConfigUpdates(args);
+  }
+
+  /// @dev Routes DEST to `target` on the source resolver, as apply-outbound-implementations would.
+  function _routeDestTo(
+    address target
+  ) internal {
+    VersionedVerifierResolver.OutboundImplementationArgs[] memory args =
+      new VersionedVerifierResolver.OutboundImplementationArgs[](1);
+    args[0] = VersionedVerifierResolver.OutboundImplementationArgs({destChainSelector: DEST, verifier: target});
+    resolver.applyOutboundImplementationUpdates(args);
+  }
+
+  /// @dev Mid-rotation state: both verifiers recorded, the lane already flipped to VERSION_TAG_V2.
+  function _rotationDeployment() internal returns (Types.Deployment memory deployment) {
+    _deploySecondVerifier();
+    deployment = _fixtureDeployment("zz-scratch-src-chain");
+    deployment.verifiers = new Types.VerifierDeployment[](2);
+    deployment.verifiers[0] = _verifierRecord(VERSION_TAG, address(verifier));
+    deployment.verifiers[1] = _verifierRecord(VERSION_TAG_V2, address(verifierV2));
+  }
+
+  /// @dev Runs PauseLane in SAFE mode on a scratch lane pinned to `tag` and returns the
+  ///      batch path; the caller removes it.
+  function _runPause(
+    string memory name,
+    bytes4 tag,
+    Types.Deployment memory deployment
+  ) internal returns (string memory batch) {
+    string memory outputAlias = string.concat("test/pause-lane-", name);
+    string memory laneName = string.concat("zz-scratch-", name);
+    batch = string.concat("out/safe/", outputAlias, "/pause-lane-", laneName, ".json");
+    // The example lane records router 0x0, so recordPause leaves the scratch copy alone.
+    string memory lanePath = _scratchLane(name, vm.readFile(EXAMPLE_LANE));
+
+    Types.LaneConfig memory lane;
+    lane.name = laneName;
+    lane.source.aliasName = deployment.aliasName;
+    lane.dest.chainSelector = DEST;
+    lane.versionTag = tag;
+
+    new PauseLaneHarness().runSafe(outputAlias, laneName, lanePath, lane, deployment);
+    vm.removeFile(lanePath);
+  }
+
+  /// @dev Asserts the batch holds exactly one pause call per entry of `targets`, in order,
+  ///      and removes it.
+  function _assertPausesOf(
+    string memory batch,
+    address[] memory targets
+  ) internal {
+    assertTrue(vm.exists(batch), "batch written");
+    string memory json = vm.readFile(batch);
+    for (uint256 i = 0; i < targets.length; ++i) {
+      string memory key = string.concat(".transactions[", vm.toString(i), "].to");
+      assertEq(vm.parseJsonAddress(json, key), targets[i], "pause target");
+    }
+    assertFalse(
+      vm.keyExistsJson(json, string.concat(".transactions[", vm.toString(targets.length), "]")), "no extra call"
+    );
+    vm.removeFile(batch);
+  }
+
+  function _assertSinglePauseOf(
+    string memory batch,
+    address target
+  ) internal {
+    address[] memory targets = new address[](1);
+    targets[0] = target;
+    _assertPausesOf(batch, targets);
+  }
+
+  function test_run_rotation_pausesRoutedAndDeclared() public {
+    Types.Deployment memory deployment = _rotationDeployment();
+    _configureDestOn(verifier, ROUTER);
+    _configureDestOn(verifierV2, ROUTER);
+    _routeDestTo(address(verifier));
+
+    string memory batch = _runPause("rotation-both-live", VERSION_TAG_V2, deployment);
+
+    address[] memory targets = new address[](2);
+    targets[0] = address(verifier);
+    targets[1] = address(verifierV2);
+    _assertPausesOf(batch, targets);
+  }
+
+  function test_run_rotation_declaredUnconfigured_stillPausesRouted() public {
+    Types.Deployment memory deployment = _rotationDeployment();
+    _configureDestOn(verifier, ROUTER);
+    _routeDestTo(address(verifier));
+
+    string memory batch = _runPause("rotation-declared-unconfigured", VERSION_TAG_V2, deployment);
+
+    _assertSinglePauseOf(batch, address(verifier));
+  }
+
+  function test_run_rotation_routedAlreadyPaused_pausesDeclared() public {
+    Types.Deployment memory deployment = _rotationDeployment();
+    _configureDestOn(verifier, address(0));
+    _configureDestOn(verifierV2, ROUTER);
+    _routeDestTo(address(verifier));
+
+    string memory batch = _runPause("rotation-routed-paused", VERSION_TAG_V2, deployment);
+
+    _assertSinglePauseOf(batch, address(verifierV2));
+  }
+
+  function test_run_rotation_bothPaused_stagesNothing() public {
+    Types.Deployment memory deployment = _rotationDeployment();
+    _configureDestOn(verifier, address(0));
+    _configureDestOn(verifierV2, address(0));
+    _routeDestTo(address(verifier));
+
+    string memory batch = _runPause("rotation-both-paused", VERSION_TAG_V2, deployment);
+
+    assertFalse(vm.exists(batch), "both verifiers already paused: nothing staged");
+  }
+
+  function test_run_noRoute_pausesDeclared() public {
+    _configureDestOn(verifier, ROUTER);
+
+    string memory batch = _runPause("no-route", VERSION_TAG, _fixtureDeployment("zz-scratch-src-chain"));
+
+    _assertSinglePauseOf(batch, address(verifier));
+  }
+
+  function test_run_noRoute_declaredUnconfigured_stagesNothing() public {
+    string memory batch = _runPause("no-route-unconfigured", VERSION_TAG, _fixtureDeployment("zz-scratch-src-chain"));
+
+    assertFalse(vm.exists(batch), "no route and declared never configured: nothing staged");
   }
 }
