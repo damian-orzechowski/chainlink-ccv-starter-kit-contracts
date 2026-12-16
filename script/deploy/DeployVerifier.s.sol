@@ -4,6 +4,7 @@ pragma solidity 0.8.26;
 import {ConfigLib} from "../../src/lib/ConfigLib.sol";
 import {Types} from "../../src/lib/Types.sol";
 import {CommitteeVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/CommitteeVerifier.sol";
+import {VersionedVerifierResolver} from "@chainlink/contracts-ccip/contracts/ccvs/VersionedVerifierResolver.sol";
 import {Script} from "forge-std/Script.sol";
 import {console2} from "forge-std/console2.sol";
 
@@ -26,7 +27,11 @@ import {console2} from "forge-std/console2.sol";
 /// @dev The versionTag is an explicit argument: each deploy creates a
 ///      new verifier, appended to `verifiers` in the deployment record. A duplicate tag
 ///      reverts; ALLOW_TAG_REPLACE=true replaces that entry instead, for redoing a deploy
-///      that went wrong before anything referenced it (never while it carries traffic).
+///      that went wrong before anything referenced it. It is refused, before anything is
+///      deployed, while the recorded resolver routes any inbound tag or outbound
+///      destination to the verifier being replaced: the resolver keeps one inbound address
+///      per tag, so messages still pending under it would resolve to the replacement.
+///      Rotating a live verifier takes a new tag (docs/src/operations.md).
 ///
 /// @dev The implementation is the one overridable step: a subclass sharing
 ///      CommitteeVerifier's constructor overrides `_createVerifier` + `_contractName` and
@@ -68,6 +73,9 @@ contract DeployVerifier is Script {
     require(verifierRoles.feeAggregator != address(0), "DeployVerifier: verifier.feeAggregator role unset");
     // allowlistAdmin is deliberately NOT required: zero is a legitimate "no allowlist
     // admin" state, in which only the owner manages the sender allowlists.
+
+    bool allowReplace = vm.envOr("ALLOW_TAG_REPLACE", false);
+    if (allowReplace && ConfigLib.hasVerifierTag(deployment, versionTag)) requireUnrouted(deployment, versionTag);
 
     address deployer = msg.sender;
 
@@ -120,13 +128,50 @@ contract DeployVerifier is Script {
       rmn: chainConfig.rmn,
       encodedArgs: abi.encode(dynamicConfig, verifierConfig.storageLocations, chainConfig.rmn, versionTag)
     });
-    _recordVerifier(deployment, record, vm.envOr("ALLOW_TAG_REPLACE", false));
+    _recordVerifier(deployment, record, allowReplace);
     if (ConfigLib.isDryRun()) {
       console2.log("  DRY RUN: nothing deployed, record NOT written - re-run with --broadcast");
       return verifier;
     }
     ConfigLib.writeDeployment(deployment);
     console2.log("  recorded ->", ConfigLib.deploymentPath(chainAlias));
+  }
+
+  /// @notice Reverts while `deployment.resolver` routes any inbound tag or outbound
+  ///         destination to the verifier recorded for `versionTag`: replacing it then
+  ///         would strand messages still pending under it. Passes when no resolver is
+  ///         recorded or deployed yet: nothing can route to the verifier.
+  function requireUnrouted(
+    Types.Deployment memory deployment,
+    bytes4 versionTag
+  ) public view {
+    address previous = ConfigLib.verifierByTag(deployment, versionTag);
+    address resolver = deployment.resolver;
+    if (resolver == address(0) || resolver.code.length == 0) return;
+    string memory refused = string.concat(
+      "DeployVerifier: ALLOW_TAG_REPLACE refused - verifier ",
+      vm.toString(previous),
+      " recorded for tag ",
+      ConfigLib.tagToString(versionTag),
+      " is live on resolver ",
+      vm.toString(resolver),
+      " ("
+    );
+    string memory fix =
+      "): messages may still be pending under it. Rotate to a new tag (docs/src/operations.md, Rotating a verifier)";
+
+    VersionedVerifierResolver.InboundImplementationArgs[] memory inbound =
+      VersionedVerifierResolver(resolver).getAllInboundImplementations();
+    for (uint256 i = 0; i < inbound.length; ++i) {
+      if (inbound[i].verifier != previous) continue;
+      revert(string.concat(refused, "inbound for tag ", ConfigLib.tagToString(inbound[i].version), fix));
+    }
+    VersionedVerifierResolver.OutboundImplementationArgs[] memory outbound =
+      VersionedVerifierResolver(resolver).getAllOutboundImplementations();
+    for (uint256 i = 0; i < outbound.length; ++i) {
+      if (outbound[i].verifier != previous) continue;
+      revert(string.concat(refused, "outbound to dest selector ", vm.toString(outbound[i].destChainSelector), fix));
+    }
   }
 
   /// @dev The single CREATE this script broadcasts. An override must keep CommitteeVerifier's
@@ -160,7 +205,7 @@ contract DeployVerifier is Script {
           ConfigLib.tagToString(record.versionTag),
           " already recorded for ",
           deployment.aliasName,
-          " - pick a new tag, or set ALLOW_TAG_REPLACE=true to replace a deploy nothing references yet"
+          " - pick a new tag, or set ALLOW_TAG_REPLACE=true to replace a deploy nothing routes to yet"
         )
       );
       console2.log(

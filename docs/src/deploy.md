@@ -88,6 +88,10 @@ make deploy-verifier CHAIN=sepolia TAG=0x00010001 RPC_URL=$SEPOLIA_RPC_URL
 The `bytes4` tag is an explicit deploy argument — each run appends a new entry to
 `deployments/<alias>.json`'s `verifiers[]` array. A duplicate tag reverts unless
 `ALLOW_TAG_REPLACE=true` (for redoing a failed deploy before anything references it).
+The script refuses that override while the resolver routes any inbound tag or outbound
+destination to the recorded verifier: replacing a live verifier under its own tag would
+send messages still pending under it to the replacement. Rotate with a new tag instead
+([Rotating a verifier](operations.md#rotating-a-verifier)).
 
 Five values must be set before this runs — `rmn` from the chain config, the tag in the
 `config/operator.json` catalog, three from the operator file's entry for this tag. The
