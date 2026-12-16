@@ -46,6 +46,9 @@ contract BpsFeeCommitteeVerifier is CommitteeVerifier {
   /// @notice When true, {getFee} reverts {UnpricedToken} for any transferred
   ///         token that has no registered adapter, instead of silently pricing
   ///         it as zero.
+  /// @dev    Applies only where the fee depends on the transfer's value: a
+  ///         constant-fee policy (feeBps == 0, or minFeeUSDCents == capUSDCents)
+  ///         prices no token, so it never reverts here (see {getFee}).
   bool internal s_requireAllTokensPriced;
 
   error CapBelowFloor(uint16 capUSDCents, uint16 minFeeUSDCents);
@@ -85,6 +88,9 @@ contract BpsFeeCommitteeVerifier is CommitteeVerifier {
   ///         clamped to `[minFeeUSDCents, capUSDCents]`; falls back to the
   ///         inherited flat fee when no bps policy is enabled for
   ///         `destChainSelector`.
+  /// @dev    A constant-fee policy (feeBps == 0, or minFeeUSDCents ==
+  ///         capUSDCents) returns minFeeUSDCents without querying any price
+  ///         adapter: the clamp makes the fee independent of the transfer value.
   function getFee(
     uint64 destChainSelector,
     Client.EVM2AnyMessage memory message,
@@ -114,6 +120,15 @@ contract BpsFeeCommitteeVerifier is CommitteeVerifier {
     // Data-only messages fall back to the inherited flat fee
     if (message.tokenAmounts.length == 0) {
       return (baseCfg.feeUSDCents, baseCfg.gasForVerification, baseCfg.payloadSizeBytes);
+    }
+
+    // Constant-fee policy: with feeBps == 0 the bps fee is 0 and clamps up to the floor;
+    // with minFeeUSDCents == capUSDCents every fee clamps to that one value. Either way the
+    // fee is minFeeUSDCents whatever the tokens are worth, so no adapter is queried and
+    // s_requireAllTokensPriced does not apply: an unpriced token, a stale feed or an L2
+    // sequencer grace period cannot block a send whose fee does not depend on them.
+    if (cfg.feeBps == 0 || cfg.minFeeUSDCents == cfg.capUSDCents) {
+      return (cfg.minFeeUSDCents, baseCfg.gasForVerification, baseCfg.payloadSizeBytes);
     }
 
     // Value the transfer by pricing each token with its own adapter and summing

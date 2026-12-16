@@ -413,4 +413,104 @@ contract BpsFeeCommitteeVerifierTest is Test {
     verifier.setRequireAllTokensPriced(true);
     assertEq(_fee(DEST, _msg(tokenA, 1e18)), openFee, "healthy feed: policy-agnostic");
   }
+
+  // --- constant-fee policies (L-20) --------------------------------------------
+
+  function _setConstantFeeBps0() internal {
+    verifier.setFeeConfig(
+      DEST, BpsFeeConfig({feeBps: 0, minFeeUSDCents: MIN_CENTS, capUSDCents: CAP_CENTS, enabled: true})
+    );
+  }
+
+  function _setConstantFloorEqualsCap() internal {
+    verifier.setFeeConfig(
+      DEST, BpsFeeConfig({feeBps: FEE_BPS, minFeeUSDCents: MIN_CENTS, capUSDCents: MIN_CENTS, enabled: true})
+    );
+  }
+
+  /// @dev No adapter may be asked for a value: the fee cannot depend on it.
+  function _expectNoAdapterQueries() internal {
+    vm.expectCall(address(adapterA), abi.encodeWithSelector(IPriceAdapter.getValueInUSDCents.selector), 0);
+    vm.expectCall(address(adapterB), abi.encodeWithSelector(IPriceAdapter.getValueInUSDCents.selector), 0);
+  }
+
+  function test_getFee_zeroBps_returnsFloorWithoutQueryingAdapters() public {
+    _setConstantFeeBps0();
+    _expectNoAdapterQueries();
+    assertEq(_fee(DEST, _msg2(tokenA, 1_000_000e18, tokenB, 1e18)), MIN_CENTS);
+  }
+
+  function test_getFee_floorEqualsCap_returnsItWithoutQueryingAdapters() public {
+    _setConstantFloorEqualsCap();
+    _expectNoAdapterQueries();
+    assertEq(_fee(DEST, _msg2(tokenA, 1_000_000e18, tokenB, 1e18)), MIN_CENTS);
+  }
+
+  function test_getFee_zeroBps_strict_unpricedTokenDoesNotRevert() public {
+    _setConstantFeeBps0();
+    verifier.setRequireAllTokensPriced(true);
+    assertEq(_fee(DEST, _msg2(tokenA, 1e18, tokenUnpriced, 5e18)), MIN_CENTS);
+  }
+
+  function test_getFee_floorEqualsCap_strict_brokenFeedDoesNotRevert() public {
+    _setConstantFloorEqualsCap();
+    verifier.setRequireAllTokensPriced(true);
+    adapterA.setShouldRevert(true);
+    assertEq(_fee(DEST, _msg(tokenA, 1e18)), MIN_CENTS);
+  }
+
+  function test_getFee_constantPolicy_dataOnlyStillReturnsFlatFee() public {
+    // The data-only fallback comes first: a constant bps policy does not replace it.
+    _setConstantFeeBps0();
+    (uint16 fee, uint32 gas, uint32 payload) = verifier.getFee(DEST, _emptyMsg(), "", bytes4(0));
+    assertEq(fee, FLAT_FEE);
+    assertEq(gas, GAS);
+    assertEq(payload, PAYLOAD);
+  }
+
+  function test_getFee_constantPolicy_keepsBaseGasAndPayload() public {
+    _setConstantFeeBps0();
+    (, uint32 gas, uint32 payload) = verifier.getFee(DEST, _msg(tokenA, 1e18), "", bytes4(0));
+    assertEq(gas, GAS);
+    assertEq(payload, PAYLOAD);
+  }
+
+  function test_getFee_valueBasedPolicy_strict_stillRevertsOnUnpriced() public {
+    // Only constant policies skip pricing: a floor one cent below the cap still prices.
+    verifier.setFeeConfig(
+      DEST, BpsFeeConfig({feeBps: FEE_BPS, minFeeUSDCents: MIN_CENTS, capUSDCents: MIN_CENTS + 1, enabled: true})
+    );
+    verifier.setRequireAllTokensPriced(true);
+    vm.expectRevert(abi.encodeWithSelector(BpsFeeCommitteeVerifier.UnpricedToken.selector, tokenUnpriced));
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    verifier.getFee(DEST, _msg(tokenUnpriced, 1e18), "", bytes4(0));
+  }
+
+  /// @dev The short-circuit returns exactly what the full computation would: the bps fee
+  ///      of any value, clamped to [min, min], or 0 bps clamped up to the floor.
+  function testFuzz_getFee_constantPolicy_matchesClampedFormula(
+    uint16 feeBps,
+    uint16 minFee,
+    uint16 cap,
+    uint128 amount,
+    bool floorEqualsCap
+  ) public {
+    minFee = uint16(bound(minFee, 1, type(uint16).max));
+    if (floorEqualsCap) {
+      feeBps = uint16(bound(feeBps, 0, 10_000));
+      cap = minFee;
+    } else {
+      feeBps = 0;
+      cap = uint16(bound(cap, minFee, type(uint16).max));
+    }
+    verifier.setFeeConfig(DEST, BpsFeeConfig({feeBps: feeBps, minFeeUSDCents: minFee, capUSDCents: cap, enabled: true}));
+
+    uint256 value = (uint256(amount) * 100_000) / 1e18; // adapterA: 100_000 cents per token
+    uint256 expected = (value * feeBps) / 10_000;
+    if (expected < minFee) expected = minFee;
+    if (expected > cap) expected = cap;
+
+    assertEq(_fee(DEST, _msg(tokenA, amount)), expected);
+  }
 }
