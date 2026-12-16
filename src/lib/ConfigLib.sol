@@ -842,6 +842,15 @@ library ConfigLib {
       deployment.resolverParams.encodedArgs = vm.parseJsonBytes(json, ".resolver.encodedArgs");
     }
 
+    // Lenient: records written before the block existed have no BatchPrecondition, which
+    // is exactly what an absent block reads as.
+    if (vm.keyExistsJson(json, ".batchPrecondition.address")) {
+      deployment.batchPrecondition = vm.parseJsonAddress(json, ".batchPrecondition.address");
+      if (deployment.batchPrecondition != address(0)) {
+        deployment.batchPreconditionSalt = vm.parseJsonBytes32(json, ".batchPrecondition.salt");
+      }
+    }
+
     // Absent array == nothing deployed yet (records are written one contract at a time).
     uint256 count = 0;
     while (vm.keyExistsJson(json, _verifierEntryKey(count, ""))) {
@@ -1024,7 +1033,9 @@ library ConfigLib {
       entries,
       "],\"priceAdapters\":[",
       adapters,
-      "]}"
+      "],\"batchPrecondition\":",
+      _serializeBatchPrecondition(deployment.batchPrecondition, deployment.batchPreconditionSalt),
+      "}"
     );
     vm.writeJson(json, path);
   }
@@ -1060,6 +1071,17 @@ library ConfigLib {
     vm.serializeBytes32(objectKey, "salt", params.salt);
     vm.serializeString(objectKey, "args", "{}");
     return vm.serializeBytes(objectKey, "encodedArgs", params.encodedArgs);
+  }
+
+  /// @dev Written on every save like the factory and resolver blocks, zeroed until deployed.
+  function _serializeBatchPrecondition(
+    address deployedAddress,
+    bytes32 salt
+  ) private returns (string memory) {
+    string memory objectKey = "ccv_deployment_batch_precondition";
+    vm.serializeAddress(objectKey, "address", deployedAddress);
+    // No constructor arguments: the salt alone fixes the CREATE2 address.
+    return vm.serializeBytes32(objectKey, "salt", salt);
   }
 
   /// @dev The objectKey carries the array index: the serializer keeps one in-memory

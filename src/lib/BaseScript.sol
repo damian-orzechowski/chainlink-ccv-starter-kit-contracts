@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
+import {BatchPrecondition} from "../safe/BatchPrecondition.sol";
 import {ConfigLib} from "./ConfigLib.sol";
+import {CommitteeVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/CommitteeVerifier.sol";
+import {BaseVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/components/BaseVerifier.sol";
 import {Ownable2Step} from "@chainlink/contracts/src/v0.8/shared/access/Ownable2Step.sol";
 import {Script} from "forge-std/Script.sol";
 import {console2} from "forge-std/console2.sol";
@@ -22,6 +25,15 @@ import {console2} from "forge-std/console2.sol";
 ///      NOT use `_stage`: the factory bootstrap is intrinsically EOA-only
 ///      (fresh deployer at nonce 0) and the initial deploys broadcast directly.
 ///      The dual-output path is for CONFIGURATION and ROLE-TRANSFER scripts.
+///
+/// @dev Stale batches. A batch file is bound to its chain and Safe only, so an exported
+///      copy stays executable after the state it was built from has changed. A remote
+///      chain config is rewritten whole, so a stale copy could restore a router a pause
+///      zeroed, or turn an allowlist back off. Every SAFE batch that stages
+///      applyRemoteChainConfigUpdates or applyAllowlistUpdates therefore starts with a
+///      BatchPrecondition check per (verifier, destination) it touches, pinning that
+///      destination's current getRemoteChainConfig. The Safe runs the batch atomically
+///      (MultiSend), so once that state changes the whole batch reverts.
 abstract contract BaseScript is Script {
   enum OutputMode {
     EOA,
@@ -40,6 +52,8 @@ abstract contract BaseScript is Script {
   /// @dev The Safe expected to execute the batch; embedded in the batch JSON so the
   ///      Transaction Builder flags an import into a different Safe.
   address internal outputSafeAddress;
+  /// @dev The chain's BatchPrecondition, from the deployment record; see the contract doc.
+  address internal batchPrecondition;
   Call[] private _staged;
 
   /// @notice Call once at the top of `run()`. Verifies the chain config against the
@@ -64,6 +78,15 @@ abstract contract BaseScript is Script {
       console2.log("[BaseScript] EOA mode: SAFE_ADDRESS is set but ignored");
     }
     _initOutput(mode, chainAlias, safeAddress);
+    if (mode == OutputMode.SAFE) _useBatchPrecondition(ConfigLib.readDeploymentOrEmpty(chainAlias).batchPrecondition);
+  }
+
+  /// @notice Sets the BatchPrecondition SAFE batches are guarded with. `_initOutput(chainAlias)`
+  ///         reads it from the deployment record; explicit-mode callers (tests) set it here.
+  function _useBatchPrecondition(
+    address precondition
+  ) internal {
+    batchPrecondition = precondition;
   }
 
   /// @dev Case-sensitive exact match on purpose: this decides whether calls go on-chain
@@ -160,8 +183,9 @@ abstract contract BaseScript is Script {
     require(outputSafeAddress != address(0), "BaseScript: SAFE output needs SAFE_ADDRESS (the executing Safe)");
 
     // Snapshot, then clear _staged before the file-system calls (checks-effects order).
-    string memory json = _buildSafeJson(name);
-    uint256 stagedTotal = _staged.length;
+    Call[] memory calls = _withPreconditions();
+    string memory json = _buildSafeJson(name, calls);
+    uint256 stagedTotal = calls.length;
     delete _staged;
 
     vm.createDir(dir, true); // idempotent; survives a fresh clone
@@ -184,6 +208,113 @@ abstract contract BaseScript is Script {
 
   function stagedCount() internal view returns (uint256) {
     return _staged.length;
+  }
+
+  // ---------------------------------------------------------------------------
+  //  Stale-batch guard (see the contract doc)
+  // ---------------------------------------------------------------------------
+
+  /// @notice The calls a SAFE batch is written with: one BatchPrecondition check per
+  ///         distinct (verifier, destination) whose remote chain config a staged call
+  ///         rewrites, pinning that config as read now, then the staged calls in order.
+  /// @dev When such a call is staged and no BatchPrecondition is deployed, reverts unless
+  ///      `_batchPreconditionRequired()` is false, in which case the batch is written as
+  ///      staged with a warning.
+  function _withPreconditions() internal view returns (Call[] memory calls) {
+    uint256 total = 0;
+    for (uint256 i = 0; i < _staged.length; ++i) {
+      total += _rewrittenDestinations(_staged[i].data).length;
+    }
+    address[] memory targets = new address[](total);
+    uint64[] memory dests = new uint64[](total);
+    uint256 unique = 0;
+    for (uint256 i = 0; i < _staged.length; ++i) {
+      uint64[] memory touched = _rewrittenDestinations(_staged[i].data);
+      for (uint256 j = 0; j < touched.length; ++j) {
+        bool seen = false;
+        for (uint256 k = 0; k < unique && !seen; ++k) {
+          seen = targets[k] == _staged[i].to && dests[k] == touched[j];
+        }
+        if (seen) continue;
+        targets[unique] = _staged[i].to;
+        dests[unique++] = touched[j];
+      }
+    }
+
+    if (unique != 0 && (batchPrecondition == address(0) || batchPrecondition.code.length == 0)) {
+      require(
+        !_batchPreconditionRequired(),
+        "BaseScript: this batch rewrites a verifier's remote chain config, and no BatchPrecondition is deployed"
+        " to stop a stale copy of it from undoing a later pause - run make deploy-batch-precondition first"
+      );
+      console2.log(
+        "[BaseScript] WARN: no BatchPrecondition deployed - this batch is NOT guarded against going stale;"
+        " execute it promptly and delete any copies once it has run (make deploy-batch-precondition)"
+      );
+      unique = 0;
+    }
+    calls = new Call[](unique + _staged.length);
+    for (uint256 i = 0; i < unique; ++i) {
+      bytes memory readCall = abi.encodeCall(BaseVerifier.getRemoteChainConfig, (dests[i]));
+      (bool ok, bytes memory current) = targets[i].staticcall(readCall);
+      require(ok, string.concat("BaseScript: could not read the remote chain config of ", vm.toString(targets[i])));
+      calls[i] = Call({
+        to: batchPrecondition,
+        value: 0,
+        data: abi.encodeCall(BatchPrecondition.requireUnchanged, (targets[i], readCall, keccak256(current)))
+      });
+      console2.log(
+        string.concat(
+          "[BaseScript]   precondition: remote chain config of ",
+          vm.toString(targets[i]),
+          " for dest ",
+          vm.toString(dests[i]),
+          " must be unchanged when the batch executes"
+        )
+      );
+    }
+    for (uint256 i = 0; i < _staged.length; ++i) {
+      calls[unique + i] = _staged[i];
+    }
+  }
+
+  /// @dev Whether a batch that needs a precondition may be written without one. Override
+  ///      only for batches that must never be blocked, such as an emergency pause.
+  function _batchPreconditionRequired() internal view virtual returns (bool) {
+    return true;
+  }
+
+  /// @dev The destinations whose remote chain config `data` rewrites: those of an
+  ///      applyRemoteChainConfigUpdates or applyAllowlistUpdates call, else none.
+  function _rewrittenDestinations(
+    bytes memory data
+  ) private pure returns (uint64[] memory dests) {
+    if (data.length < 4) return dests;
+    bytes4 selector = bytes4(data);
+    if (selector == CommitteeVerifier.applyRemoteChainConfigUpdates.selector) {
+      BaseVerifier.RemoteChainConfigArgs[] memory args =
+        abi.decode(_argsOf(data), (BaseVerifier.RemoteChainConfigArgs[]));
+      dests = new uint64[](args.length);
+      for (uint256 i = 0; i < args.length; ++i) {
+        dests[i] = args[i].remoteChainSelector;
+      }
+    } else if (selector == CommitteeVerifier.applyAllowlistUpdates.selector) {
+      BaseVerifier.AllowlistConfigArgs[] memory args = abi.decode(_argsOf(data), (BaseVerifier.AllowlistConfigArgs[]));
+      dests = new uint64[](args.length);
+      for (uint256 i = 0; i < args.length; ++i) {
+        dests[i] = args[i].destChainSelector;
+      }
+    }
+  }
+
+  /// @dev `data` without its 4-byte selector.
+  function _argsOf(
+    bytes memory data
+  ) private pure returns (bytes memory args) {
+    args = new bytes(data.length - 4);
+    for (uint256 i = 0; i < args.length; ++i) {
+      args[i] = data[i + 4];
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -245,11 +376,12 @@ abstract contract BaseScript is Script {
   //  Safe Transaction Builder JSON (v1.0 schema)
   // ---------------------------------------------------------------------------
   function _buildSafeJson(
-    string memory name
+    string memory name,
+    Call[] memory calls
   ) private view returns (string memory) {
     string memory txs = "";
-    for (uint256 i = 0; i < _staged.length; ++i) {
-      Call memory stagedCall = _staged[i];
+    for (uint256 i = 0; i < calls.length; ++i) {
+      Call memory stagedCall = calls[i];
       string memory one = string.concat(
         '{"to":"',
         vm.toString(stagedCall.to),

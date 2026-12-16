@@ -22,6 +22,28 @@ the same verifier working.
 There is **no inbound halt**. A message already signed on the source can still be
 delivered.
 
+### Stale Safe batches
+
+A Safe batch file carries no nonce and no state: any exported copy stays executable on its
+chain and Safe. A remote chain config is rewritten whole, so a copy of an
+`apply-remote-config` or `apply-allowlists` batch built *before* a pause would put the router
+back, and one built before a sender restriction would undo it.
+
+To prevent that, every SAFE batch that calls `applyRemoteChainConfigUpdates` or
+`applyAllowlistUpdates` starts with one `BatchPrecondition.requireUnchanged` call per
+(verifier, destination) it touches, pinning the hash of `getRemoteChainConfig(dest)` as read
+when the batch was built. The Safe executes the batch atomically, so once any of those
+configs changes the whole batch reverts with `StateChanged`. Destinations the batch does not
+touch are not pinned.
+
+Without a deployed BatchPrecondition (`make deploy-batch-precondition`), `apply-remote-config`
+and `apply-allowlists` refuse to write the batch. `pause-lane` writes it unguarded with a
+`WARN`, since a pause must never wait on a deploy: execute it promptly and delete any copies.
+
+A batch that reverts this way is stale: delete it and rebuild it from the current config.
+The same applies to two batches built from the same state: whichever executes second reverts,
+so rebuild it after the first lands. EOA runs broadcast immediately and are unaffected.
+
 `gasForVerification` must stay non-zero even while paused — `BaseVerifier` reverts
 `DestGasCannotBeZero` regardless of the router value.
 

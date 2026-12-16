@@ -55,6 +55,12 @@ contract PauseLane is BaseScript {
     return address(_currentConfig(verifier, destChainSelector).router) == address(0);
   }
 
+  /// @dev An emergency pause must never wait on a deploy: without a BatchPrecondition the
+  ///      batch is written unguarded, with a warning (see BaseScript, stale batches).
+  function _batchPreconditionRequired() internal pure override returns (bool) {
+    return false;
+  }
+
   function run(
     string calldata laneName
   ) external {

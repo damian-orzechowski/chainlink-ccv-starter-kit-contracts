@@ -78,6 +78,21 @@ stays zero on-chain until you run `make set-fee-aggregator`.
 **Confirm the resolver address matches the other chains before continuing.** Divergence
 here is silent and only surfaces later as fee-quoting reverts.
 
+### Deploy the BatchPrecondition
+
+```bash
+# requires: CHAIN, RPC_URL — broadcasts with SIGNER (default --aws)
+make deploy-batch-precondition CHAIN=sepolia RPC_URL=$SEPOLIA_RPC_URL
+```
+
+An ownerless, stateless contract, deployed through the factory with the same `resolverSalt`.
+It is recorded as `batchPrecondition` in the deployment record. SAFE-mode `apply-remote-config`
+and `apply-allowlists` refuse to write a batch until it is deployed (`pause-lane` writes one
+anyway, with a warning, so an emergency pause is never blocked). Each such batch starts with a
+check that the destination's remote chain config is still what it was at
+build time (see [Stale Safe batches](operations.md#stale-safe-batches)). Re-running the target
+records an existing deploy without redeploying.
+
 ## 3. Deploy the verifier
 
 ```bash
