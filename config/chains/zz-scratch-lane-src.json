@@ -1,0 +1,9 @@
+{
+  "alias": "zz-scratch-lane-src",
+  "chainId": 0,
+  "chainSelector": "1001",
+  "router": "0x0000000000000000000000000000000000000000",
+  "rmn": "0x0000000000000000000000000000000000000000",
+  "feeTokens": [],
+  "explorerAddressPath": ""
+}

@@ -14,6 +14,12 @@ contract BpsConfigHarness {
     return BpsConfigLib.readLaneBpsFeeByPath(path);
   }
 
+  function readLanes(
+    string[] calldata paths
+  ) external view returns (BpsConfigLib.LaneBpsFee[] memory) {
+    return BpsConfigLib.readLaneBpsFeesByPaths(paths);
+  }
+
   function readPolicies(
     string calldata path
   ) external view returns (BpsConfigLib.VerifierBpsPolicy[] memory) {
@@ -57,6 +63,21 @@ contract BpsConfigLibTest is Test {
     assertEq(lane.destSelector, 10344971235874465080);
     assertEq(lane.versionTag, TAG);
     assertFalse(BpsConfigLib.isDeclared(lane.fee), "absent block is the contract default");
+  }
+
+  /// @dev Committed fixture config/operator/lanes/zz-scratch-lane-selector-mismatch.json:
+  ///      its dest selector is not the one in its dest alias's chain file.
+  function test_lanes_revertOnSelectorMismatch() public {
+    string[] memory paths = new string[](1);
+    paths[0] = "config/operator/lanes/zz-scratch-lane-selector-mismatch.json";
+    vm.expectRevert(
+      bytes(
+        "ConfigLib: lane zz-scratch-lane-selector-mismatch dest chainSelector does not match config/chains/zz-scratch-lane-dest.json - the chain file is API-synced; fix the lane"
+      )
+    );
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    harness.readLanes(paths);
   }
 
   function test_lane_parsesTheBlock() public {
@@ -133,6 +154,55 @@ contract BpsConfigLibTest is Test {
   /// @dev A missing key must not read as zero: a dropped cap would silently clamp to 0.
   function test_lane_rejectsAMissingKey() public {
     _expectLaneRevert("missing", '{"enabled":true,"feeBps":5,"minFeeUSDCents":1}', "missing .bpsFeeConfig.capUSDCents");
+  }
+
+  // ===========================================================================
+  //  lane set: one file per directed lane
+  // ===========================================================================
+
+  string internal constant SRC = "zz-scratch-lane-src"; // config/chains/, selector 1001
+  string internal constant DST = "zz-scratch-lane-dest"; // config/chains/, selector 1002
+
+  function test_lanes_rejectTwoFilesForOneDirection() public {
+    string[] memory paths = new string[](2);
+    paths[0] = _writeDirectedLane(
+      "dup-a", SRC, 1001, DST, 1002, '{"enabled":true,"feeBps":5,"minFeeUSDCents":50,"capUSDCents":5000}'
+    );
+    paths[1] = _writeDirectedLane(
+      "dup-b", SRC, 1001, DST, 1002, '{"enabled":true,"feeBps":9,"minFeeUSDCents":50,"capUSDCents":5000}'
+    );
+
+    vm.expectRevert(
+      bytes(
+        string.concat(
+          "ConfigLib: ", paths[0], " and ", paths[1], " declare the same direction - one file per directed lane"
+        )
+      )
+    );
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    harness.readLanes(paths);
+    vm.removeFile(paths[0]);
+    vm.removeFile(paths[1]);
+  }
+
+  function test_lanes_readEachFileForDistinctDirections() public {
+    string[] memory paths = new string[](2);
+    paths[0] = _writeDirectedLane(
+      "dir-a", SRC, 1001, DST, 1002, '{"enabled":true,"feeBps":5,"minFeeUSDCents":50,"capUSDCents":5000}'
+    );
+    paths[1] = _writeDirectedLane(
+      "dir-b", DST, 1002, SRC, 1001, '{"enabled":true,"feeBps":9,"minFeeUSDCents":50,"capUSDCents":5000}'
+    );
+
+    BpsConfigLib.LaneBpsFee[] memory lanes = harness.readLanes(paths);
+    assertEq(lanes.length, 2);
+    assertEq(lanes[0].destSelector, 1002);
+    assertEq(lanes[0].fee.feeBps, 5);
+    assertEq(lanes[1].destSelector, 1001);
+    assertEq(lanes[1].fee.feeBps, 9);
+    vm.removeFile(paths[0]);
+    vm.removeFile(paths[1]);
   }
 
   // ===========================================================================
@@ -225,13 +295,32 @@ contract BpsConfigLibTest is Test {
     string memory name,
     string memory bpsBlock
   ) internal returns (string memory path) {
+    return _writeDirectedLane(name, "zz-src", 1111, "zz-dst", 2222, bpsBlock);
+  }
+
+  function _writeDirectedLane(
+    string memory name,
+    string memory sourceAlias,
+    uint64 sourceSelector,
+    string memory destAlias,
+    uint64 destSelector,
+    string memory bpsBlock
+  ) internal returns (string memory path) {
     path = _lanePath(name);
     vm.writeFile(
       path,
       string.concat(
         '{"name":"zz-scratch-bps-',
         name,
-        '","source":{"alias":"zz-src","chainSelector":"1111"},"dest":{"alias":"zz-dst","chainSelector":"2222"},',
+        '","source":{"alias":"',
+        sourceAlias,
+        '","chainSelector":"',
+        vm.toString(sourceSelector),
+        '"},"dest":{"alias":"',
+        destAlias,
+        '","chainSelector":"',
+        vm.toString(destSelector),
+        '"},',
         '"versionTag":"0x00010001",',
         '"remoteChainConfig":{"router":"0x0000000000000000000000000000000000009001","feeUSDCents":0,"gasForVerification":200000,"payloadSizeBytes":0},',
         '"allowlist":{"allowlistEnabled":false,"allowedSenders":[]},',

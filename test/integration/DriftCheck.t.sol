@@ -662,6 +662,60 @@ contract DriftCheckTest is CommitteeVerifierSetup {
     assertEq(script.checkLaneDirections(_roles(), lanes), 0, "a pair not touching this chain is reported there");
   }
 
+  // ===========================================================================
+  //  lane selectors vs chain files
+  //  (committed fixtures: config/chains/zz-scratch-lane-src.json = 1001,
+  //   config/chains/zz-scratch-lane-dest.json = 1002)
+  // ===========================================================================
+
+  function _selectorLane(
+    string memory destAlias,
+    uint64 destSelector
+  ) internal pure returns (Types.LaneCommittee[] memory lanes) {
+    lanes = new Types.LaneCommittee[](1);
+    lanes[0].lane.name = "zz-scratch-lane";
+    lanes[0].lane.source = Types.LaneEndpoint({aliasName: "zz-scratch-lane-src", chainSelector: 1001});
+    lanes[0].lane.dest = Types.LaneEndpoint({aliasName: destAlias, chainSelector: destSelector});
+  }
+
+  function _operatorFor(
+    string memory aliasName
+  ) internal pure returns (Types.OperatorConfig memory operator) {
+    operator.aliasName = aliasName;
+  }
+
+  function test_laneSelectors_matchingChainFilesAreClean() public view {
+    assertEq(
+      script.checkLaneSelectors(_operatorFor("zz-scratch-lane-src"), _selectorLane("zz-scratch-lane-dest", 1002)),
+      0,
+      "both selectors match their chain files"
+    );
+  }
+
+  function test_drift_laneSelectorDiffersFromChainFile() public view {
+    assertEq(
+      script.checkLaneSelectors(_operatorFor("zz-scratch-lane-src"), _selectorLane("zz-scratch-lane-dest", 9999)),
+      1,
+      "dest selector mismatch"
+    );
+  }
+
+  function test_drift_laneEndWithoutChainFile() public view {
+    assertEq(
+      script.checkLaneSelectors(_operatorFor("zz-scratch-lane-src"), _selectorLane("zz-scratch-lane-nowhere", 1002)),
+      1,
+      "missing dest chain file"
+    );
+  }
+
+  function test_laneSelectorMismatch_elsewhereIsNotThisChainsDrift() public view {
+    assertEq(
+      script.checkLaneSelectors(_operatorFor(ALIAS), _selectorLane("zz-scratch-lane-dest", 9999)),
+      0,
+      "a lane not touching this chain is reported there"
+    );
+  }
+
   function _lanes() internal view returns (Types.LaneCommittee[] memory lanes) {
     lanes = new Types.LaneCommittee[](2);
     lanes[0] = _outboundLane();

@@ -22,6 +22,27 @@ contract ChainAssertHarness {
   }
 }
 
+/// @dev External seam for the lane readers, so their reverts land one call deeper than the test.
+contract LaneReadHarness {
+  function readLane(
+    string calldata laneName
+  ) external view returns (Types.LaneConfig memory) {
+    return ConfigLib.readLane(laneName);
+  }
+
+  function readLaneUnchecked(
+    string calldata laneName
+  ) external view returns (Types.LaneConfig memory) {
+    return ConfigLib.readLaneUnchecked(laneName);
+  }
+
+  function readLanesByPaths(
+    string[] calldata paths
+  ) external view returns (Types.LaneConfig[] memory) {
+    return ConfigLib.readLanesByPaths(paths);
+  }
+}
+
 /// @notice Unit tests for the config-as-data loader. Uses the shipped example files
 ///         directly (path-based) so it does not depend on operator-specific configs.
 contract ConfigLibTest is Test {
@@ -548,5 +569,117 @@ contract ConfigLibTest is Test {
       if (ok) return true;
     }
     return false;
+  }
+
+  // ---------------------------------------------------------------------------
+  //  lane selectors vs chain files: both ends, on every script-facing read
+  // ---------------------------------------------------------------------------
+
+  // Committed chain fixtures: config/chains/zz-scratch-lane-src.json (1001) and
+  // config/chains/zz-scratch-lane-dest.json (1002).
+  string internal constant LANE_SRC = "zz-scratch-lane-src";
+  string internal constant LANE_DEST = "zz-scratch-lane-dest";
+
+  function _selectorLaneJson(
+    string memory name,
+    string memory sourceAlias,
+    string memory sourceSelector,
+    string memory destAlias,
+    string memory destSelector
+  ) private pure returns (string memory) {
+    return string.concat(
+      '{"name":"',
+      name,
+      '","source":{"alias":"',
+      sourceAlias,
+      '","chainSelector":"',
+      sourceSelector,
+      '"},"dest":{"alias":"',
+      destAlias,
+      '","chainSelector":"',
+      destSelector,
+      '"},"versionTag":"0x00010001",',
+      '"remoteChainConfig":{"router":"0x0000000000000000000000000000000000000000",',
+      '"feeUSDCents":0,"gasForVerification":200000,"payloadSizeBytes":0},',
+      '"allowlist":{"allowlistEnabled":false,"allowedSenders":[]}}'
+    );
+  }
+
+  /// @dev Own fixture path per case: forge runs tests concurrently on a shared filesystem.
+  function _writeSelectorLane(
+    string memory caseName,
+    string memory json
+  ) private returns (string[] memory paths) {
+    paths = new string[](1);
+    paths[0] = string.concat("out/governance/lane-selectors-", caseName, ".local.json");
+    vm.createDir("out/governance", true);
+    vm.writeFile(paths[0], json);
+  }
+
+  function _expectLanesRevert(
+    string memory caseName,
+    string memory json,
+    string memory expectedReason
+  ) private {
+    string[] memory paths = _writeSelectorLane(caseName, json);
+    LaneReadHarness h = new LaneReadHarness();
+    try h.readLanesByPaths(paths) {
+      fail();
+    } catch Error(string memory reason) {
+      assertEq(reason, expectedReason, "reason");
+    }
+    vm.removeFile(paths[0]);
+  }
+
+  function test_readLanesByPaths_acceptsSelectorsMatchingChainFiles() public {
+    string[] memory paths = _writeSelectorLane("match", _selectorLaneJson("match", LANE_SRC, "1001", LANE_DEST, "1002"));
+    Types.LaneConfig[] memory lanes = new LaneReadHarness().readLanesByPaths(paths);
+    assertEq(lanes.length, 1, "the lane loaded");
+    assertEq(lanes[0].source.chainSelector, 1001, "source selector");
+    assertEq(lanes[0].dest.chainSelector, 1002, "dest selector");
+    vm.removeFile(paths[0]);
+  }
+
+  function test_readLanesByPaths_revertsOnSourceSelectorMismatch() public {
+    _expectLanesRevert(
+      "source-mismatch",
+      _selectorLaneJson("source-mismatch", LANE_SRC, "1003", LANE_DEST, "1002"),
+      "ConfigLib: lane source-mismatch source chainSelector does not match config/chains/zz-scratch-lane-src.json - the chain file is API-synced; fix the lane"
+    );
+  }
+
+  function test_readLanesByPaths_revertsOnDestSelectorMismatch() public {
+    _expectLanesRevert(
+      "dest-mismatch",
+      _selectorLaneJson("dest-mismatch", LANE_SRC, "1001", LANE_DEST, "1003"),
+      "ConfigLib: lane dest-mismatch dest chainSelector does not match config/chains/zz-scratch-lane-dest.json - the chain file is API-synced; fix the lane"
+    );
+  }
+
+  function test_readLanesByPaths_revertsWhenAChainFileIsMissing() public {
+    _expectLanesRevert(
+      "dest-missing",
+      _selectorLaneJson("dest-missing", LANE_SRC, "1001", "zz-scratch-lane-nowhere", "1002"),
+      "ConfigLib: lane dest-missing dest has no chain config at config/chains/zz-scratch-lane-nowhere.json"
+    );
+  }
+
+  /// @dev Committed fixture config/operator/lanes/zz-scratch-lane-selector-mismatch.json:
+  ///      its dest selector is not the one in its dest alias's chain file.
+  function test_readLane_revertsOnSelectorMismatch() public {
+    LaneReadHarness h = new LaneReadHarness();
+    vm.expectRevert(
+      bytes(
+        "ConfigLib: lane zz-scratch-lane-selector-mismatch dest chainSelector does not match config/chains/zz-scratch-lane-dest.json - the chain file is API-synced; fix the lane"
+      )
+    );
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    h.readLane("zz-scratch-lane-selector-mismatch");
+  }
+
+  function test_readLaneUnchecked_loadsSelectorMismatch() public {
+    Types.LaneConfig memory lane = new LaneReadHarness().readLaneUnchecked("zz-scratch-lane-selector-mismatch");
+    assertEq(lane.dest.chainSelector, 9999, "the lane's own selector, not the chain file's");
   }
 }

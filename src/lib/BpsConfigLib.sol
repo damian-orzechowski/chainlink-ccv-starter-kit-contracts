@@ -46,10 +46,30 @@ library BpsConfigLib {
 
   /// @notice Every real lane's bps fee policy, in ConfigLib.listLanes() order.
   function readLaneBpsFees() internal view returns (LaneBpsFee[] memory fees) {
+    return readLaneBpsFeesByPaths(ConfigLib.listLanes());
+  }
+
+  /// @notice `readLaneBpsFees` without the chain-file and same-direction checks. For
+  ///         DriftCheck, which reports both as drift.
+  function readLaneBpsFeesUnchecked() internal view returns (LaneBpsFee[] memory fees) {
     string[] memory paths = ConfigLib.listLanes();
     fees = new LaneBpsFee[](paths.length);
     for (uint256 i = 0; i < paths.length; ++i) {
       fees[i] = readLaneBpsFeeByPath(paths[i]);
+    }
+  }
+
+  /// @notice The bps fee policy of each lane at `paths`, each lane checked with
+  ///         `ConfigLib.requireLaneMatchesChains`. Reverts when two files declare the
+  ///         same direction (see `ConfigLib.requireUniqueDirections`).
+  function readLaneBpsFeesByPaths(
+    string[] memory paths
+  ) internal view returns (LaneBpsFee[] memory fees) {
+    Types.LaneConfig[] memory lanes = ConfigLib.readLanesByPaths(paths);
+    ConfigLib.requireUniqueDirections(lanes, paths);
+    fees = new LaneBpsFee[](paths.length);
+    for (uint256 i = 0; i < paths.length; ++i) {
+      fees[i] = _laneBpsFee(lanes[i], paths[i]);
     }
   }
 
@@ -58,7 +78,13 @@ library BpsConfigLib {
   function readLaneBpsFeeByPath(
     string memory path
   ) internal view returns (LaneBpsFee memory entry) {
-    Types.LaneConfig memory lane = ConfigLib.readLaneByPath(path);
+    return _laneBpsFee(ConfigLib.readLaneByPath(path), path);
+  }
+
+  function _laneBpsFee(
+    Types.LaneConfig memory lane,
+    string memory path
+  ) private view returns (LaneBpsFee memory entry) {
     entry.laneName = lane.name;
     entry.sourceAlias = lane.source.aliasName;
     entry.destSelector = lane.dest.chainSelector;
