@@ -533,17 +533,42 @@ contract SnapshotOperator is BaseScript {
     json = string.concat(json, "]");
   }
 
-  /// @dev JSON string literal; URLs and aliases only need the quote and backslash escapes.
+  /// @dev JSON string literal (RFC 8259 section 7): the quote and backslash escaped, and
+  ///      every control character below 0x20 too, as \n, \r, \t or \u00XX. Values such as
+  ///      storage locations are read from chain, where any byte can appear; an unescaped
+  ///      control character would make vm.writeJson reject the whole snapshot.
   function _quoted(
     string memory value
   ) private pure returns (string memory) {
+    bytes16 hexDigits = "0123456789abcdef";
     bytes memory b = bytes(value);
-    bytes memory out = new bytes(b.length * 2 + 2);
+    bytes memory out = new bytes(b.length * 6 + 2); // worst case: every byte as \u00XX
     uint256 n = 0;
     out[n++] = '"';
     for (uint256 i = 0; i < b.length; ++i) {
-      if (b[i] == '"' || b[i] == "\\") out[n++] = "\\";
-      out[n++] = b[i];
+      bytes1 c = b[i];
+      if (c == '"' || c == "\\") {
+        out[n++] = "\\";
+        out[n++] = c;
+      } else if (c == "\n") {
+        out[n++] = "\\";
+        out[n++] = "n";
+      } else if (c == "\r") {
+        out[n++] = "\\";
+        out[n++] = "r";
+      } else if (c == "\t") {
+        out[n++] = "\\";
+        out[n++] = "t";
+      } else if (uint8(c) < 0x20) {
+        out[n++] = "\\";
+        out[n++] = "u";
+        out[n++] = "0";
+        out[n++] = "0";
+        out[n++] = hexDigits[uint8(c) >> 4];
+        out[n++] = hexDigits[uint8(c) & 0x0f];
+      } else {
+        out[n++] = c;
+      }
     }
     out[n++] = '"';
     bytes memory trimmed = new bytes(n);

@@ -139,6 +139,32 @@ contract SnapshotOperatorTest is CommitteeVerifierSetup {
     assertEq(reloaded.verifiers[0].signatureConfig.signers[3], address(0xA3), "committee member");
   }
 
+  /// @dev Storage locations come from chain, where any byte can appear. Every control
+  ///      character must be escaped, or the snapshot is written as invalid JSON that
+  ///      no loader accepts (L-21).
+  function test_writeSnapshot_escapesControlCharacters() public {
+    bytes memory allControl = new bytes(32);
+    for (uint256 i = 0; i < 32; ++i) {
+      allControl[i] = bytes1(uint8(i));
+    }
+    string[] memory locations = new string[](5);
+    locations[0] = "https://aggregator.example/ccv\t";
+    locations[1] = "line one\nline two\r\n";
+    locations[2] = "quote \" and backslash \\ stay escaped";
+    locations[3] = string(allControl);
+    locations[4] = unicode"non-ASCII passes through: é ✓";
+
+    Types.OperatorConfig memory snapped = script.snapshot(_deployment());
+    snapped.verifiers[0].storageLocations = locations;
+    string memory path = script.writeSnapshot(string.concat(ALIAS, "-control-chars"), snapped);
+
+    string[] memory reloaded = ConfigLib.readOperatorByPath(path).verifiers[0].storageLocations;
+    assertEq(reloaded.length, locations.length, "location count");
+    for (uint256 i = 0; i < locations.length; ++i) {
+      assertEq(reloaded[i], locations[i], "location round-trips byte for byte");
+    }
+  }
+
   /// @dev A populated finality block must survive the write: the loader rejects a literal
   ///      zero depth, so the writer must omit absent fields rather than write zeros.
   function test_writeSnapshot_roundTripsAllowedFinality() public {
