@@ -388,7 +388,7 @@ contract SnapshotOperator is BaseScript {
   ) public returns (string memory path) {
     string memory json = string.concat(
       "{\"alias\":",
-      _quoted(chainAlias),
+      _quoted(chainAlias, "alias"),
       ",\"verifiers\":",
       _verifiersJson(operator.verifiers, policies),
       ",\"resolver\":{\"roles\":{\"owner\":\"",
@@ -422,7 +422,10 @@ contract SnapshotOperator is BaseScript {
         "\",\"allowedFinality\":",
         _finalityJson(verifiers[i].allowedFinality),
         ",\"storageLocations\":",
-        _stringArrayJson(verifiers[i].storageLocations),
+        _stringArrayJson(
+          verifiers[i].storageLocations,
+          string.concat("verifier ", ConfigLib.tagToString(verifiers[i].versionTag), " storageLocations")
+        ),
         ",\"signatureConfig\":{\"threshold\":",
         vm.toString(uint256(verifiers[i].signatureConfig.threshold)),
         ",\"signers\":",
@@ -455,8 +458,9 @@ contract SnapshotOperator is BaseScript {
     json = "[";
     for (uint256 i = 0; i < adapters.length; ++i) {
       Types.PriceAdapterConfig memory a = adapters[i];
-      string memory entry =
-        string.concat("{\"contract\":", _quoted(a.contractName), ",\"token\":\"", vm.toString(a.token), "\"");
+      string memory entry = string.concat(
+        "{\"contract\":", _quoted(a.contractName, "priceAdapters contract"), ",\"token\":\"", vm.toString(a.token), "\""
+      );
       if (keccak256(bytes(a.contractName)) == keccak256(bytes(ConfigLib.L2_PRICE_ADAPTER))) {
         entry = string.concat(
           entry,
@@ -524,24 +528,35 @@ contract SnapshotOperator is BaseScript {
   }
 
   function _stringArrayJson(
-    string[] memory values
+    string[] memory values,
+    string memory label
   ) private pure returns (string memory json) {
     json = "[";
     for (uint256 i = 0; i < values.length; ++i) {
-      json = string.concat(json, i == 0 ? "" : ",", _quoted(values[i]));
+      json = string.concat(json, i == 0 ? "" : ",", _quoted(values[i], string.concat(label, "[", vm.toString(i), "]")));
     }
     json = string.concat(json, "]");
   }
 
-  /// @dev JSON string literal (RFC 8259 section 7): the quote and backslash escaped, and
-  ///      every control character below 0x20 too, as \n, \r, \t or \u00XX. Values such as
-  ///      storage locations are read from chain, where any byte can appear; an unescaped
-  ///      control character would make vm.writeJson reject the whole snapshot.
+  /// @dev JSON string literal (RFC 8259 section 7). JSON requires escaping only the quote,
+  ///      the backslash and the control characters below 0x20; the controls are all written
+  ///      as \u00XX. Values such as storage locations are read from chain, where any byte
+  ///      can appear: an unescaped control character makes the snapshot invalid JSON.
+  /// @dev Reverts on invalid UTF-8, naming `label`. JSON text is UTF-8 and \u escapes name
+  ///      characters, not bytes, so such a value has no faithful JSON form: Foundry would
+  ///      write U+FFFD in its place, and the snapshot would no longer mirror the chain.
   function _quoted(
-    string memory value
+    string memory value,
+    string memory label
   ) private pure returns (string memory) {
-    bytes16 hexDigits = "0123456789abcdef";
     bytes memory b = bytes(value);
+    require(
+      _isValidUtf8(b),
+      string.concat(
+        "SnapshotOperator: ", label, " is not valid UTF-8 - JSON cannot hold it byte for byte; inspect it on chain"
+      )
+    );
+    bytes16 hexDigits = "0123456789abcdef";
     bytes memory out = new bytes(b.length * 6 + 2); // worst case: every byte as \u00XX
     uint256 n = 0;
     out[n++] = '"';
@@ -550,15 +565,6 @@ contract SnapshotOperator is BaseScript {
       if (c == '"' || c == "\\") {
         out[n++] = "\\";
         out[n++] = c;
-      } else if (c == "\n") {
-        out[n++] = "\\";
-        out[n++] = "n";
-      } else if (c == "\r") {
-        out[n++] = "\\";
-        out[n++] = "r";
-      } else if (c == "\t") {
-        out[n++] = "\\";
-        out[n++] = "t";
       } else if (uint8(c) < 0x20) {
         out[n++] = "\\";
         out[n++] = "u";
@@ -576,5 +582,43 @@ contract SnapshotOperator is BaseScript {
       trimmed[i] = out[i];
     }
     return string(trimmed);
+  }
+
+  /// @dev Well-formed UTF-8 per RFC 3629: no stray continuation bytes, no truncated
+  ///      sequences, no overlong forms, no UTF-16 surrogates, nothing above U+10FFFF.
+  function _isValidUtf8(
+    bytes memory b
+  ) private pure returns (bool) {
+    uint256 i = 0;
+    while (i < b.length) {
+      uint8 c = uint8(b[i]);
+      if (c < 0x80) {
+        ++i;
+        continue;
+      }
+      uint256 extra;
+      uint8 lo = 0x80; // allowed range of the first continuation byte
+      uint8 hi = 0xbf;
+      if (c >= 0xc2 && c <= 0xdf) {
+        extra = 1;
+      } else if (c >= 0xe0 && c <= 0xef) {
+        extra = 2;
+        if (c == 0xe0) lo = 0xa0; // overlong
+        if (c == 0xed) hi = 0x9f; // surrogates
+      } else if (c >= 0xf0 && c <= 0xf4) {
+        extra = 3;
+        if (c == 0xf0) lo = 0x90; // overlong
+        if (c == 0xf4) hi = 0x8f; // above U+10FFFF
+      } else {
+        return false; // continuation byte, 0xc0/0xc1 or 0xf5..0xff as a lead byte
+      }
+      if (i + extra >= b.length) return false; // truncated
+      for (uint256 k = 1; k <= extra; ++k) {
+        uint8 d = uint8(b[i + k]);
+        if (k == 1 ? (d < lo || d > hi) : (d < 0x80 || d > 0xbf)) return false;
+      }
+      i += extra + 1;
+    }
+    return true;
   }
 }

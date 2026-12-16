@@ -152,7 +152,8 @@ contract SnapshotOperatorTest is CommitteeVerifierSetup {
     locations[1] = "line one\nline two\r\n";
     locations[2] = "quote \" and backslash \\ stay escaped";
     locations[3] = string(allControl);
-    locations[4] = unicode"non-ASCII passes through: é ✓";
+    // 2-, 3- and 4-byte sequences, up to the last code point (U+10FFFF), pass through as-is.
+    locations[4] = string.concat(unicode"non-ASCII passes through: é ✓ 😀 ", string(_bytes(hex"f48fbfbf")));
 
     Types.OperatorConfig memory snapped = script.snapshot(_deployment());
     snapped.verifiers[0].storageLocations = locations;
@@ -163,6 +164,44 @@ contract SnapshotOperatorTest is CommitteeVerifierSetup {
     for (uint256 i = 0; i < locations.length; ++i) {
       assertEq(reloaded[i], locations[i], "location round-trips byte for byte");
     }
+  }
+
+  /// @dev Invalid UTF-8 has no faithful JSON form (Foundry would write U+FFFD in its
+  ///      place), so the write refuses it and names the value.
+  function test_writeSnapshot_rejectsInvalidUtf8() public {
+    bytes[7] memory invalid = [
+      _bytes(hex"ff"), // never valid
+      _bytes(hex"80"), // stray continuation byte
+      _bytes(hex"e282"), // truncated 3-byte sequence
+      _bytes(hex"c0af"), // overlong '/'
+      _bytes(hex"eda080"), // UTF-16 surrogate U+D800
+      _bytes(hex"f4908080"), // above U+10FFFF
+      _bytes(hex"68747470733a2f2f61ff62") // "https://a" 0xff "b"
+    ];
+    Types.OperatorConfig memory snapped = script.snapshot(_deployment());
+    string memory label =
+      string.concat("verifier ", ConfigLib.tagToString(snapped.verifiers[0].versionTag), " storageLocations[1]");
+    for (uint256 i = 0; i < invalid.length; ++i) {
+      string[] memory locations = new string[](2);
+      locations[0] = STORAGE_LOCATION;
+      locations[1] = string(invalid[i]);
+      snapped.verifiers[0].storageLocations = locations;
+      vm.expectRevert(
+        bytes(
+          string.concat(
+            "SnapshotOperator: ", label, " is not valid UTF-8 - JSON cannot hold it byte for byte; inspect it on chain"
+          )
+        )
+      );
+      script.writeSnapshot(string.concat(ALIAS, "-invalid-utf8"), snapped);
+    }
+  }
+
+  /// @dev Copies a bytes literal to memory: invalid UTF-8 cannot be written as a string literal.
+  function _bytes(
+    bytes memory raw
+  ) private pure returns (bytes memory) {
+    return raw;
   }
 
   /// @dev A populated finality block must survive the write: the loader rejects a literal
