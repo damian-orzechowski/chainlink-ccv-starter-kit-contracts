@@ -174,11 +174,72 @@ contract ConfigLibTest is Test {
     // regardless of how many real lane files exist locally.
     string[] memory lanes = ConfigLib.listLanes();
     for (uint256 i = 0; i < lanes.length; ++i) {
-      assertTrue(_endsWithJson(lanes[i]), "listed path must end in .json");
-      assertFalse(_contains(lanes[i], "_template"), "must skip _template files");
-      assertFalse(_contains(lanes[i], ".example."), "must skip .example files");
-      assertFalse(_contains(lanes[i], "zz-scratch-"), "must skip zz-scratch fixtures");
+      string memory name = _fileName(lanes[i]);
+      assertTrue(_endsWith(name, ".json"), "listed file must end in .json");
+      assertFalse(_startsWith(name, "_template"), "must skip _template files");
+      assertFalse(_endsWith(name, ".example.json"), "must skip .example.json files");
+      assertFalse(_startsWith(name, "zz-scratch-"), "must skip zz-scratch fixtures");
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  //  real config files: decided by the file name, not the folders above it
+  // ---------------------------------------------------------------------------
+
+  /// @dev A folder whose name holds `zz-scratch-`, `_template` and `.example.`.
+  string internal constant MARKER_FOLDER = "zz-scratch-l27_template.example.dir";
+  string internal constant MARKER_DIR = "out/governance/zz-scratch-l27_template.example.dir/";
+
+  function test_isRealConfigFile_ignoresFolderNames() public pure {
+    assertTrue(ConfigLib.isRealConfigFile("/work/kit_template/config/operator/lanes/sepolia-to-base_sepolia.json"));
+    assertTrue(ConfigLib.isRealConfigFile("/work/kit.example.v2/config/operator/lanes/sepolia-to-base_sepolia.json"));
+    assertTrue(ConfigLib.isRealConfigFile("/work/zz-scratch-kit/config/operator/lanes/sepolia-to-base_sepolia.json"));
+    assertTrue(ConfigLib.isRealConfigFile("/_template/zz-scratch-kit/sepolia.example.json/sepolia.json"));
+  }
+
+  function test_isRealConfigFile_skipsTemplateExampleAndFixture() public pure {
+    assertFalse(ConfigLib.isRealConfigFile("/work/kit/config/operator/lanes/_template.json"));
+    assertFalse(ConfigLib.isRealConfigFile("/work/kit/config/operator/lanes/sepolia-to-base_sepolia.example.json"));
+    assertFalse(ConfigLib.isRealConfigFile("/work/kit/config/chains/zz-scratch-ownership-factory.json"));
+  }
+
+  /// @dev `_template` and `zz-scratch-` match at the start of the name, `.example.json` at its end.
+  function test_isRealConfigFile_keepsAMarkerElsewhereInTheName() public pure {
+    assertTrue(ConfigLib.isRealConfigFile("config/operator/lanes/sepolia-to-my_template_net.json"));
+    assertTrue(ConfigLib.isRealConfigFile("config/chains/my-zz-scratch-net.json"));
+    assertTrue(ConfigLib.isRealConfigFile("config/chains/my.example.net.json"));
+  }
+
+  function test_isRealConfigFile_skipsNonJson() public pure {
+    assertFalse(ConfigLib.isRealConfigFile("config/operator/lanes/README.md"));
+    assertFalse(ConfigLib.isRealConfigFile("config/operator/lanes/sepolia.json.bak"));
+    assertFalse(ConfigLib.isRealConfigFile("config/operator/lanes/"));
+    assertFalse(ConfigLib.isRealConfigFile(""));
+  }
+
+  function test_isRealConfigFile_pathWithoutFolderIsJudgedAsTheName() public pure {
+    assertTrue(ConfigLib.isRealConfigFile("sepolia.json"));
+    assertFalse(ConfigLib.isRealConfigFile("_template.json"));
+    assertFalse(ConfigLib.isRealConfigFile("sepolia.example.json"));
+    assertFalse(ConfigLib.isRealConfigFile("zz-scratch-sepolia.json"));
+  }
+
+  /// @dev Lists a real directory, so the paths are the ones `vm.readDir` returns.
+  function test_listRealJsonFiles_inMarkerNamedFolder_returnsTheRealFile() public {
+    vm.createDir(MARKER_DIR, true);
+    vm.writeFile(string.concat(MARKER_DIR, "_template.json"), "{}");
+    vm.writeFile(string.concat(MARKER_DIR, "a-to-b.example.json"), "{}");
+    vm.writeFile(string.concat(MARKER_DIR, "zz-scratch-x.json"), "{}");
+    vm.writeFile(string.concat(MARKER_DIR, "notes.txt"), "");
+    vm.writeFile(string.concat(MARKER_DIR, "a-to-b.json"), "{}");
+
+    string[] memory paths = ConfigLib.listRealJsonFiles(MARKER_DIR);
+
+    assertEq(paths.length, 1, "exactly the one real file");
+    assertTrue(vm.contains(paths[0], MARKER_FOLDER), "the listed path holds the folder name");
+    assertEq(_fileName(paths[0]), "a-to-b.json");
+
+    vm.removeDir(MARKER_DIR, true);
   }
 
   // ---------------------------------------------------------------------------
@@ -521,32 +582,31 @@ contract ConfigLibTest is Test {
     chainConfig.chainId = chainId;
   }
 
-  function _endsWithJson(
-    string memory s
-  ) private pure returns (bool) {
-    bytes memory b = bytes(s);
-    if (b.length < 5) return false;
-    return b[b.length - 5] == "." && b[b.length - 4] == "j" && b[b.length - 3] == "s" && b[b.length - 2] == "o"
-      && b[b.length - 1] == "n";
+  /// @dev The text after the last '/' in `path`.
+  function _fileName(
+    string memory path
+  ) private pure returns (string memory) {
+    string[] memory segments = vm.split(path, "/");
+    return segments[segments.length - 1];
   }
 
-  function _contains(
+  function _startsWith(
     string memory s,
-    string memory needle
+    string memory prefix
+  ) private pure returns (bool) {
+    return vm.indexOf(s, prefix) == 0;
+  }
+
+  function _endsWith(
+    string memory s,
+    string memory suffix
   ) private pure returns (bool) {
     bytes memory b = bytes(s);
-    bytes memory n = bytes(needle);
-    if (n.length == 0 || n.length > b.length) return false;
-    for (uint256 i = 0; i <= b.length - n.length; ++i) {
-      bool ok = true;
-      for (uint256 j = 0; j < n.length; ++j) {
-        if (b[i + j] != n[j]) {
-          ok = false;
-          break;
-        }
-      }
-      if (ok) return true;
+    bytes memory suf = bytes(suffix);
+    if (suf.length > b.length) return false;
+    for (uint256 i = 0; i < suf.length; ++i) {
+      if (b[b.length - suf.length + i] != suf[i]) return false;
     }
-    return false;
+    return true;
   }
 }

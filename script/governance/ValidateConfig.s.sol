@@ -6,7 +6,6 @@ import {ConfigLib} from "../../src/lib/ConfigLib.sol";
 import {PriceAdapterLib} from "../../src/lib/PriceAdapterLib.sol";
 import {Types} from "../../src/lib/Types.sol";
 import {Script} from "forge-std/Script.sol";
-import {Vm} from "forge-std/Vm.sol";
 import {console2} from "forge-std/console2.sol";
 
 /// @title ValidateConfig
@@ -489,22 +488,7 @@ contract ValidateConfig is Script {
     string memory dir
   ) private view returns (string[] memory paths) {
     if (!vm.exists(dir)) return new string[](0);
-    Vm.DirEntry[] memory entries = vm.readDir(dir);
-    string[] memory buf = new string[](entries.length);
-    uint256 n = 0;
-    for (uint256 i = 0; i < entries.length; ++i) {
-      string memory p = entries[i].path;
-      if (
-        _hasSuffix(p, ".json") && !_contains(p, "_template") && !_contains(p, ".example.")
-          && !_contains(p, "zz-scratch-")
-      ) {
-        buf[n++] = p;
-      }
-    }
-    paths = new string[](n);
-    for (uint256 i = 0; i < n; ++i) {
-      paths[i] = buf[i];
-    }
+    return ConfigLib.listRealJsonFiles(dir);
   }
 
   /// @dev `vm.readDir` returns absolute paths, so split on the last '/' rather than
@@ -529,38 +513,5 @@ contract ValidateConfig is Script {
     string memory b
   ) private pure returns (bool) {
     return keccak256(bytes(a)) == keccak256(bytes(b));
-  }
-
-  function _hasSuffix(
-    string memory s,
-    string memory suffix
-  ) private pure returns (bool) {
-    bytes memory b = bytes(s);
-    bytes memory suf = bytes(suffix);
-    if (suf.length > b.length) return false;
-    for (uint256 i = 0; i < suf.length; ++i) {
-      if (b[b.length - suf.length + i] != suf[i]) return false;
-    }
-    return true;
-  }
-
-  function _contains(
-    string memory s,
-    string memory needle
-  ) private pure returns (bool) {
-    bytes memory b = bytes(s);
-    bytes memory n = bytes(needle);
-    if (n.length == 0 || n.length > b.length) return false;
-    for (uint256 i = 0; i + n.length <= b.length; ++i) {
-      bool hit = true;
-      for (uint256 j = 0; j < n.length; ++j) {
-        if (b[i + j] != n[j]) {
-          hit = false;
-          break;
-        }
-      }
-      if (hit) return true;
-    }
-    return false;
   }
 }

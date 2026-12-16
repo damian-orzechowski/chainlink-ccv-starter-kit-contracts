@@ -304,15 +304,21 @@ library ConfigLib {
   ///      lane-iterating scripts stage every lane into ONE Safe batch, so unsorted paths
   ///      make the generated JSON byte-differ between machines and defeat batch diffing.
   function listLanes() internal view returns (string[] memory paths) {
-    Vm.DirEntry[] memory entries = vm.readDir(LANES_DIR);
+    paths = listRealJsonFiles(LANES_DIR);
+    sortPaths(paths);
+  }
+
+  /// @notice Returns the paths of the real config files directly in `dir`, in
+  ///         `vm.readDir` order (see `isRealConfigFile`).
+  function listRealJsonFiles(
+    string memory dir
+  ) internal view returns (string[] memory paths) {
+    Vm.DirEntry[] memory entries = vm.readDir(dir);
     string[] memory buf = new string[](entries.length);
     uint256 n = 0;
     for (uint256 i = 0; i < entries.length; ++i) {
       string memory p = entries[i].path;
-      if (
-        _hasSuffix(p, ".json") && !_contains(p, "_template") && !_contains(p, ".example.")
-          && !_contains(p, "zz-scratch-")
-      ) {
+      if (isRealConfigFile(p)) {
         buf[n++] = p;
       }
     }
@@ -321,8 +327,17 @@ library ConfigLib {
     for (uint256 i = 0; i < n; ++i) {
       paths[i] = buf[i];
     }
+  }
 
-    sortPaths(paths);
+  /// @notice True when the file name of `path` (the text after its last '/') ends in
+  ///         `.json`, does not start with `_template` or `zz-scratch-`, and does not end
+  ///         in `.example.json`. Folder names in `path` are not looked at.
+  function isRealConfigFile(
+    string memory path
+  ) internal pure returns (bool) {
+    string memory name = _fileName(path);
+    return _hasSuffix(name, ".json") && !_hasPrefix(name, "_template") && !_hasSuffix(name, ".example.json")
+      && !_hasPrefix(name, "zz-scratch-");
   }
 
   /// @notice Sorts byte-wise lexicographically, in place. Insertion sort: the input is a
@@ -1234,23 +1249,11 @@ library ConfigLib {
     return leftBytes.length < rightBytes.length;
   }
 
-  function _contains(
-    string memory text,
-    string memory needle
-  ) private pure returns (bool) {
-    bytes memory textBytes = bytes(text);
-    bytes memory needleBytes = bytes(needle);
-    if (needleBytes.length == 0 || needleBytes.length > textBytes.length) return needleBytes.length == 0;
-    for (uint256 i = 0; i <= textBytes.length - needleBytes.length; ++i) {
-      bool matched = true;
-      for (uint256 j = 0; j < needleBytes.length; ++j) {
-        if (textBytes[i + j] != needleBytes[j]) {
-          matched = false;
-          break;
-        }
-      }
-      if (matched) return true;
-    }
-    return false;
+  /// @dev The text after the last '/' in `path`; all of `path` when it has none.
+  function _fileName(
+    string memory path
+  ) private pure returns (string memory) {
+    string[] memory segments = vm.split(path, "/");
+    return segments[segments.length - 1];
   }
 }
