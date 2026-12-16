@@ -12,7 +12,7 @@
 #  compared and any difference is reported as a WARN — an existing file may carry an
 #  `rmn` already immutable in a deployed verifier.
 #
-#  Exit: 0 created or identical | 1 differs (nothing written) | 2 guard fail.
+#  Exit: 0 created or identical | 1 differs (nothing written) | 2 guard fail or error.
 # =============================================================================
 set -uo pipefail
 
@@ -24,18 +24,23 @@ SOURCE_NAME="${5:?}"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 jqlib() { jq -L "$HERE" "$@"; }
+# fail <what>: report a failed jq read and exit 2 without writing.
+fail() {
+    echo "  ERROR $ALIAS: could not $1 (jq error above); nothing written" >&2
+    exit 2
+}
 
 # ---------------------------------------------------------------- existing file
 if [ -f "$CONFIG_PATH" ]; then
-    SRC_SELECTOR="$(jq -r '.chainSelector | tostring' "$FLAT_PATH")"
-    CFG_SELECTOR="$(jq -r '.chainSelector | tostring' "$CONFIG_PATH")"
+    SRC_SELECTOR="$(jq -r '.chainSelector | tostring' "$FLAT_PATH")" || fail "read the source chainSelector"
+    CFG_SELECTOR="$(jq -r '.chainSelector | tostring' "$CONFIG_PATH")" || fail "read the config chainSelector"
     if [ "$SRC_SELECTOR" != "$CFG_SELECTOR" ]; then
         echo "  GUARD FAIL $ALIAS: source chainSelector $SRC_SELECTOR != config $CFG_SELECTOR"
         exit 2
     fi
 
     DIFF_LINES="$(jqlib -r --slurpfile src "$FLAT_PATH" \
-        'include "core-fields"; diff_lines(.; $src[0])' "$CONFIG_PATH")"
+        'include "core-fields"; diff_lines(.; $src[0])' "$CONFIG_PATH")" || fail "compare the core fields"
 
     if [ -z "$DIFF_LINES" ]; then
         CORE_LIST="$(jqlib -rn 'include "core-fields"; core | join("/")')"
@@ -73,7 +78,7 @@ jq -e . "$TMP" > /dev/null 2>&1 || {
 }
 
 SEEDED="$(jqlib -r --slurpfile src "$FLAT_PATH" \
-    'include "core-fields"; seeded(.; $src[0]) | join(", ")' "$TEMPLATE_PATH")"
+    'include "core-fields"; seeded(.; $src[0]) | join(", ")' "$TEMPLATE_PATH")" || fail "list the seeded fields"
 
 mv "$TMP" "$CONFIG_PATH" || {
     echo "  ERROR could not move $TMP to $CONFIG_PATH" >&2

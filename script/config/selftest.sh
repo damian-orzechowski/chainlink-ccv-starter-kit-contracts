@@ -165,6 +165,26 @@ check "exit 0" "$rc" "0"
 check "reports MATCH" "$(echo "$out" | grep -c MATCH)" "1"
 check "file unchanged" "$(hash_of "$CFG")" "$before"
 
+echo "malformed feeTokens: a jq failure is an ERROR, never a MATCH"
+edit '.feeTokens = "0xTTTT000000000000000000000000000000000001" | .router = "0xDDDD000000000000000000000000000000000001"'
+before="$(hash_of "$CFG")"
+out="$(run check fixture)"
+rc=$?
+check "check exits 2" "$rc" "2"
+check "check reports ERROR" "$(echo "$out" | grep -c 'ERROR fixture')" "1"
+check "check does not report MATCH" "$(echo "$out" | grep -c MATCH)" "0"
+out="$(run sync fixture)"
+rc=$?
+check "sync exits 2" "$rc" "2"
+check "sync does not report MATCH" "$(echo "$out" | grep -c MATCH)" "0"
+check "file unchanged" "$(hash_of "$CFG")" "$before"
+out="$(run bootstrap fixture 1111)"
+rc=$?
+check "bootstrap exits 2" "$rc" "2"
+check "bootstrap does not report OK" "$(echo "$out" | grep -c ' OK fixture')" "0"
+check "file unchanged by bootstrap" "$(hash_of "$CFG")" "$before"
+edit '.feeTokens = ["0xTTTT000000000000000000000000000000000001"] | .router = "0xRRRR000000000000000000000000000000000001"'
+
 # ---------------------------------------------------------------- feeTokens append-only
 echo "feeTokens: a token the upstream dropped is kept - NOTE, not drift"
 edit '.feeTokens += ["0xAAAA000000000000000000000000000000000001"]'
