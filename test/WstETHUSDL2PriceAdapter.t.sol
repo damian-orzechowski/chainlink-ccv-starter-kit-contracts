@@ -85,6 +85,38 @@ contract WstETHUSDL2PriceAdapterTest is Test {
     adapter.getValueInUSDCents(1e18);
   }
 
+  function test_pricesNormally_whenFeedsUpdatedAheadOfBlockTime() public {
+    // L2 block time can lag a relayed or DON-observed updatedAt; one within MAX_FUTURE_SKEW counts as fresh.
+    rateFeed.setUpdatedAt(block.timestamp + 1);
+    usdFeed.setUpdatedAt(block.timestamp + 1);
+    assertEq(adapter.getValueInUSDCents(1e18), 480_000);
+  }
+
+  function test_pricesNormally_whenFeedsUpdatedAtFutureSkewLimit() public {
+    rateFeed.setUpdatedAt(block.timestamp + PriceFeedLib.MAX_FUTURE_SKEW);
+    usdFeed.setUpdatedAt(block.timestamp + PriceFeedLib.MAX_FUTURE_SKEW);
+    assertEq(adapter.getValueInUSDCents(1e18), 480_000);
+  }
+
+  function test_reverts_whenRateFeedUpdatedPastFutureSkewLimit() public {
+    uint256 aheadAt = block.timestamp + PriceFeedLib.MAX_FUTURE_SKEW + 1;
+    rateFeed.setUpdatedAt(aheadAt);
+    vm.expectRevert(abi.encodeWithSelector(PriceFeedLib.StalePrice.selector, address(rateFeed), aheadAt, RATE_MAX));
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    adapter.getValueInUSDCents(1e18);
+  }
+
+  function test_reverts_whenUsdFeedUpdatedPastFutureSkewLimit() public {
+    // rate feed stays fresh; only the USD feed is past the limit.
+    uint256 aheadAt = block.timestamp + PriceFeedLib.MAX_FUTURE_SKEW + 1;
+    usdFeed.setUpdatedAt(aheadAt);
+    vm.expectRevert(abi.encodeWithSelector(PriceFeedLib.StalePrice.selector, address(usdFeed), aheadAt, USD_MAX));
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    adapter.getValueInUSDCents(1e18);
+  }
+
   function test_reverts_whenRateNonPositive() public {
     rateFeed.setAnswer(0);
     vm.expectRevert(abi.encodeWithSelector(PriceFeedLib.NonPositivePrice.selector, address(rateFeed), int256(0)));
@@ -229,6 +261,15 @@ contract WstETHUSDL2PriceAdapterTest is Test {
   function test_reverts_whenGracePeriodNotOver() public {
     // Sequencer just came up this block: timeSinceUp == 0 <= GRACE.
     sequencer.setUpdatedAt(block.timestamp);
+    vm.expectRevert(abi.encodeWithSelector(PriceFeedLib.SequencerGracePeriodNotOver.selector, uint256(0), GRACE));
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    adapter.getValueInUSDCents(1e18);
+  }
+
+  function test_reverts_whenSequencerStartedAheadOfBlockTime() public {
+    // L2 block time can lag the L1 startedAt relayed on recovery: timeSinceUp == 0 <= GRACE.
+    sequencer.setUpdatedAt(block.timestamp + 1);
     vm.expectRevert(abi.encodeWithSelector(PriceFeedLib.SequencerGracePeriodNotOver.selector, uint256(0), GRACE));
     // the expected revert is the assertion; the call returns no value
     // forge-lint: disable-next-line(unused-return)
