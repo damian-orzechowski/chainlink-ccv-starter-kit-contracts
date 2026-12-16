@@ -67,6 +67,11 @@ without moving the resolver. The ordering is load-bearing:
    declares`, which is expected during the drain. Once the record entry is deleted, drift no
    longer looks at that verifier.
 
+Never rotate by redeploying under the same tag. The resolver keeps one inbound address per
+tag, so re-pointing it sends messages still pending under the old verifier to the new one.
+`deploy-verifier` refuses `ALLOW_TAG_REPLACE` while the old verifier is routed, and
+`apply-inbound` refuses to re-point a mapped tag without `ALLOW_INBOUND_REPLACE=true`.
+
 The old tag's inbound mapping must outlive the outbound switch. Messages already signed
 with the old tag are still arriving, and they resolve through that mapping. Nothing
 enforces this sequencing on-chain — this is the one ceremony where batch execution order
