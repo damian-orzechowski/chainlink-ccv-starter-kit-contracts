@@ -480,6 +480,7 @@ library ConfigLib {
 
     lane.allowlist.allowlistEnabled = vm.parseJsonBool(json, ".allowlist.allowlistEnabled");
     lane.allowlist.allowedSenders = vm.parseJsonAddressArray(json, ".allowlist.allowedSenders");
+    _requireNoDuplicates(lane.allowlist.allowedSenders, ".allowlist.allowedSenders", path);
   }
 
   // --------------------------------------------------------------------------
@@ -531,7 +532,8 @@ library ConfigLib {
       operator.verifiers[i].allowedFinality =
         _parseAllowedFinality(json, _verifierConfigKey(i, ".allowedFinality"), path);
       operator.verifiers[i].storageLocations = vm.parseJsonStringArray(json, _verifierConfigKey(i, ".storageLocations"));
-      operator.verifiers[i].signatureConfig = _parseSignatureConfig(json, _verifierConfigKey(i, ".signatureConfig"));
+      operator.verifiers[i].signatureConfig =
+        _parseSignatureConfig(json, _verifierConfigKey(i, ".signatureConfig"), path);
       operator.verifiers[i].roles = Types.VerifierRoles({
         owner: vm.parseJsonAddress(json, _verifierConfigKey(i, ".roles.owner")),
         storageLocationsAdmin: vm.parseJsonAddress(json, _verifierConfigKey(i, ".roles.storageLocationsAdmin")),
@@ -550,6 +552,7 @@ library ConfigLib {
         string.concat("ConfigLib: zero address in factory.allowlist in ", path)
       );
     }
+    _requireNoDuplicates(operator.factory.roles.allowlist, ".factory.roles.allowlist", path);
 
     // Absent array == no price adapters declared (chains without a bps verifier).
     count = 0;
@@ -700,10 +703,28 @@ library ConfigLib {
 
   function _parseSignatureConfig(
     string memory json,
-    string memory key
+    string memory key,
+    string memory path
   ) private pure returns (Types.SignatureConfig memory config) {
     config.threshold = _toUint8(vm.parseJsonUint(json, string.concat(key, ".threshold")), key);
-    config.signers = vm.parseJsonAddressArray(json, string.concat(key, ".signers"));
+    string memory signersKey = string.concat(key, ".signers");
+    config.signers = vm.parseJsonAddressArray(json, signersKey);
+    _requireNoDuplicates(config.signers, signersKey, path);
+  }
+
+  /// @notice Reverts when `list` holds the same address twice.
+  function _requireNoDuplicates(
+    address[] memory list,
+    string memory key,
+    string memory path
+  ) private pure {
+    for (uint256 i = 0; i < list.length; ++i) {
+      for (uint256 j = i + 1; j < list.length; ++j) {
+        if (list[i] == list[j]) {
+          revert(string.concat("ConfigLib: duplicate address ", vm.toString(list[i]), " in ", key, " in ", path));
+        }
+      }
+    }
   }
 
   function _verifierConfigKey(
