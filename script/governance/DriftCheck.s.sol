@@ -67,9 +67,9 @@ import {console2} from "forge-std/console2.sol";
 ///      with no on-chain getter, and `sync-ccip-config.sh` rewrites the config side from
 ///      the CCIP API, so the record is the only place the two can be compared.
 ///
-/// @dev A recorded BpsFeeCommitteeVerifier gets one more pass, `checkBpsFees`, over the
-///      settings only it has. It is separate from `checkAll` and reads nothing for a
-///      stock verifier, so the standard path is unchanged.
+/// @dev Every recorded verifier gets one more pass, `checkBpsFees`: its kind is read from
+///      the chain, and a BpsFeeCommitteeVerifier's own settings are compared. It is separate
+///      from `checkAll`, so the standard path is unchanged.
 ///
 /// @dev Recorded price adapters get `checkPriceAdapters`: each adapter's immutables read
 ///      back on-chain vs the args the record says it was built from. The operator file's
@@ -95,7 +95,7 @@ contract DriftCheck is Script {
     console2.log("  lanes considered:", lanes.length);
 
     uint256 drift = checkAll(deployment, chainConfig, operator, lanes);
-    // A no-op unless the record holds a BpsFeeCommitteeVerifier.
+    // Reads every recorded verifier's kind; bps settings are compared only on a BpsFeeCommitteeVerifier.
     drift += checkBpsFees(deployment, BpsConfigLib.readLaneBpsFees(), BpsConfigLib.readVerifierPolicies(chainAlias));
     // A no-op unless the record holds price adapters.
     drift += checkPriceAdapters(deployment);
@@ -506,8 +506,9 @@ contract DriftCheck is Script {
   ///         under its tag vs the fee config keyed by the lane's destination. An absent
   ///         `bpsFeeConfig` / `requireAllTokensPriced` expects the contract default.
   /// @dev The token -> adapter mapping cannot be enumerated on-chain, so only tokens the
-  ///      record knows are compared. Bps settings declared for a verifier the record says
-  ///      is a stock CommitteeVerifier can never be applied, so they count as drift too.
+  ///      record knows are compared. A verifier's kind is read from the chain; a record
+  ///      naming the other kind is one drift. Bps settings declared for a stock
+  ///      CommitteeVerifier can never be applied, so they count as drift too.
   function checkBpsFees(
     Types.Deployment memory deployment,
     BpsConfigLib.LaneBpsFee[] memory laneFees,
@@ -518,12 +519,19 @@ contract DriftCheck is Script {
       string memory prefix = string.concat("verifier ", ConfigLib.tagToString(entry.versionTag), " ");
       bool declaredRequireAll = BpsConfigLib.requireAllTokensPricedFor(policies, entry.versionTag);
 
-      if (!BpsConfigLib.isBpsVerifier(entry)) {
+      if (!_hasCode(entry.addr)) continue; // reported by checkReachability
+      bool isBps = BpsConfigLib.isLiveBps(entry.addr);
+      string memory mismatch = BpsConfigLib.kindMismatchError(entry, isBps);
+      if (bytes(mismatch).length != 0) {
+        console2.log(string.concat("DRIFT_DETECTED ", mismatch));
+        ++drift;
+      }
+
+      if (!isBps) {
         drift += _bpsDeclaredOnStockVerifier(deployment.aliasName, entry.versionTag, declaredRequireAll, laneFees);
         continue;
       }
 
-      require(entry.addr.code.length != 0, "DriftCheck: no code at recorded bps verifier (wrong --rpc-url?)");
       BpsFeeCommitteeVerifier bps = BpsFeeCommitteeVerifier(entry.addr);
       drift += _diffBool(
         string.concat(prefix, "requireAllTokensPriced"), declaredRequireAll, bps.requireAllTokensPriced()
@@ -554,7 +562,7 @@ contract DriftCheck is Script {
   ///         prices another token) is one drift: its args cannot be read back.
   /// @dev Adapters are immutable, so drift here never means "someone changed it": it
   ///      means the record names the wrong address, or was edited after the deploy.
-  ///      A codeless adapter reverts without the marker, like every other contract.
+  ///      A codeless adapter is one drift and the rest are still checked.
   function checkPriceAdapters(
     Types.Deployment memory deployment
   ) public view returns (uint256 drift) {
@@ -562,9 +570,17 @@ contract DriftCheck is Script {
       Types.PriceAdapterDeployment memory recorded = deployment.priceAdapters[i];
       string memory label =
         string.concat("price adapter ", vm.toString(recorded.addr), " for token ", vm.toString(recorded.args.token));
-      require(
-        recorded.addr.code.length != 0, string.concat("DriftCheck: no code at recorded ", label, " (wrong --rpc-url?)")
-      );
+      if (!_hasCode(recorded.addr)) {
+        console2.log(
+          string.concat(
+            "DRIFT_DETECTED ",
+            label,
+            " has NO CODE at its recorded address (stale or wrong-chain record in config/deployments) - its checks are skipped"
+          )
+        );
+        ++drift;
+        continue;
+      }
       (bool known, Types.PriceAdapterConfig memory live) = PriceAdapterLib.describe(recorded.addr);
       if (!known) {
         console2.log(

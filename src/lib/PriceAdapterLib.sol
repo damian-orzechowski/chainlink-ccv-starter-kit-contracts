@@ -5,7 +5,6 @@ import {WstETHUSDL2PriceAdapter} from "../price-adapters/WstETHUSDL2PriceAdapter
 import {WstETHUSDPriceAdapter} from "../price-adapters/WstETHUSDPriceAdapter.sol";
 import {ConfigLib} from "./ConfigLib.sol";
 import {Types} from "./Types.sol";
-import {AggregatorV3Interface} from "@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 import {Vm} from "forge-std/Vm.sol";
 
 /// @title PriceAdapterLib
@@ -21,33 +20,70 @@ library PriceAdapterLib {
 
   /// @notice Reads an adapter's constructor arguments back from its public immutables.
   /// @return known False when `adapter` has no code or is neither WstETHUSDPriceAdapter
-  ///         nor WstETHUSDL2PriceAdapter (told apart by RATE_FEED, which only L2 has).
+  ///         nor WstETHUSDL2PriceAdapter (told apart by RATE_FEED, which only L2 has), or
+  ///         when any getter of its kind reverts or does not return exactly one word.
   function describe(
     address adapter
   ) internal view returns (bool known, Types.PriceAdapterConfig memory c) {
-    // A typed call to a codeless address fails in ABI decoding, which try/catch cannot catch.
-    if (adapter.code.length == 0) return (known, c);
-    try WstETHUSDL2PriceAdapter(adapter).RATE_FEED() returns (AggregatorV3Interface rateFeed) {
-      WstETHUSDL2PriceAdapter l2 = WstETHUSDL2PriceAdapter(adapter);
+    Types.PriceAdapterConfig memory none;
+    // forge-lint: disable-next-line(boolean-cst)
+    if (adapter.code.length == 0) return (false, none);
+    bool ok;
+    (ok, c.rateFeed) = _readAddress(adapter, WstETHUSDL2PriceAdapter(adapter).RATE_FEED.selector, true);
+    if (ok) {
       c.contractName = ConfigLib.L2_PRICE_ADAPTER;
-      c.token = l2.TOKEN();
-      c.rateFeed = address(rateFeed);
-      c.rateMaxStaleness = l2.RATE_MAX_STALENESS();
-      c.usdFeed = address(l2.USD_FEED());
-      c.usdMaxStaleness = l2.USD_MAX_STALENESS();
-      c.sequencerUptimeFeed = address(l2.SEQUENCER_UPTIME_FEED());
-      c.gracePeriod = l2.GRACE_PERIOD();
-      known = true;
-      return (known, c);
-    } catch {}
-    try WstETHUSDPriceAdapter(adapter).MAX_STALENESS() returns (uint256 maxStaleness) {
-      WstETHUSDPriceAdapter l1 = WstETHUSDPriceAdapter(adapter);
-      c.contractName = ConfigLib.L1_PRICE_ADAPTER;
-      c.token = l1.TOKEN();
-      c.usdFeed = address(l1.USD_FEED());
-      c.usdMaxStaleness = maxStaleness;
-      known = true;
-    } catch {}
+      (ok, c.token) = _readAddress(adapter, WstETHUSDL2PriceAdapter(adapter).TOKEN.selector, ok);
+      (ok, c.rateMaxStaleness) = _readUint(adapter, WstETHUSDL2PriceAdapter(adapter).RATE_MAX_STALENESS.selector, ok);
+      (ok, c.usdFeed) = _readAddress(adapter, WstETHUSDL2PriceAdapter(adapter).USD_FEED.selector, ok);
+      (ok, c.usdMaxStaleness) = _readUint(adapter, WstETHUSDL2PriceAdapter(adapter).USD_MAX_STALENESS.selector, ok);
+      (ok, c.sequencerUptimeFeed) =
+        _readAddress(adapter, WstETHUSDL2PriceAdapter(adapter).SEQUENCER_UPTIME_FEED.selector, ok);
+      (ok, c.gracePeriod) = _readUint(adapter, WstETHUSDL2PriceAdapter(adapter).GRACE_PERIOD.selector, ok);
+      // forge-lint: disable-next-line(boolean-cst)
+      if (!ok) return (false, none);
+      // forge-lint: disable-next-line(boolean-cst)
+      return (true, c);
+    }
+    c.rateFeed = address(0);
+    (ok, c.usdMaxStaleness) = _readUint(adapter, WstETHUSDPriceAdapter(adapter).MAX_STALENESS.selector, true);
+    // forge-lint: disable-next-line(boolean-cst)
+    if (!ok) return (false, none);
+    c.contractName = ConfigLib.L1_PRICE_ADAPTER;
+    (ok, c.token) = _readAddress(adapter, WstETHUSDPriceAdapter(adapter).TOKEN.selector, ok);
+    (ok, c.usdFeed) = _readAddress(adapter, WstETHUSDPriceAdapter(adapter).USD_FEED.selector, ok);
+    // forge-lint: disable-next-line(boolean-cst)
+    if (!ok) return (false, none);
+    // forge-lint: disable-next-line(boolean-cst)
+    return (true, c);
+  }
+
+  /// @dev One no-argument getter returning one word. Skipped, and false, once `ok` is false.
+  function _readUint(
+    address adapter,
+    bytes4 selector,
+    bool ok
+  ) private view returns (bool, uint256) {
+    // forge-lint: disable-next-line(boolean-cst)
+    if (!ok) return (false, 0);
+    (bool success, bytes memory ret) = adapter.staticcall(abi.encodeWithSelector(selector));
+    // forge-lint: disable-next-line(boolean-cst)
+    if (!success || ret.length != 32) return (false, 0);
+    // forge-lint: disable-next-line(boolean-cst)
+    return (true, abi.decode(ret, (uint256)));
+  }
+
+  /// @dev As `_readUint`, and false unless the word is a clean address.
+  function _readAddress(
+    address adapter,
+    bytes4 selector,
+    bool ok
+  ) private view returns (bool, address) {
+    (bool readOk, uint256 word) = _readUint(adapter, selector, ok);
+    // forge-lint: disable-next-line(boolean-cst)
+    if (!readOk || word >> 160 != 0) return (false, address(0));
+    // casting to 'uint160' is safe because the upper 96 bits were checked to be zero
+    // forge-lint: disable-next-line(unsafe-typecast, boolean-cst)
+    return (true, address(uint160(word)));
   }
 
   /// @notice Every field where `actual` differs from `expected`, one

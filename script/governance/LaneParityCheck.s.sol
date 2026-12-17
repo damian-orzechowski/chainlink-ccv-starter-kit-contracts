@@ -192,6 +192,16 @@ contract LaneParityCheck is Script {
     address outbound = _outboundImplementation(sourceDeployment.resolver, lane.dest.chainSelector);
     mismatches += _diffAddress("source outbound implementation for dest selector", verifier, outbound);
 
+    bytes4 sourceTag = CommitteeVerifier(verifier).versionTag();
+    if (sourceTag != lane.versionTag) {
+      console2.log(
+        "DRIFT_DETECTED source verifier tag != lane tag (IMMUTABLE - messages leave with the verifier's tag)"
+      );
+      console2.log("  lane:  ", ConfigLib.tagToString(lane.versionTag));
+      console2.log("  source:", ConfigLib.tagToString(sourceTag));
+      ++mismatches;
+    }
+
     (
       BaseVerifier.RemoteChainConfigArgs memory remote,
       // the other return values are deliberately ignored

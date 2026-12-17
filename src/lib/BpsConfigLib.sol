@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
+import {BpsFeeCommitteeVerifier} from "../bps/BpsFeeCommitteeVerifier.sol";
 import {BpsFeeConfig} from "../bps/BpsFeeConfig.sol";
 import {ConfigLib} from "./ConfigLib.sol";
 import {Types} from "./Types.sol";
@@ -169,31 +170,81 @@ library BpsConfigLib {
   //  deployment record: which verifiers are bps verifiers
   // --------------------------------------------------------------------------
 
-  function isBpsVerifier(
+  /// @notice True when the record's `contract` names a BpsFeeCommitteeVerifier. Reads the
+  ///         label only; `isBpsVerifier` asks the chain.
+  function isRecordedAsBps(
     Types.VerifierDeployment memory entry
   ) internal pure returns (bool) {
     return _eq(ConfigLib.verifierContractName(entry.contractName), BPS_VERIFIER_CONTRACT);
   }
 
-  /// @notice Reverts unless `tag` is recorded on this chain as a BpsFeeCommitteeVerifier.
-  ///         The bps setters do not exist on a stock CommitteeVerifier, so nothing may be
-  ///         built for one.
+  /// @notice True when the verifier at `verifier` answers the BpsFeeCommitteeVerifier-only
+  ///         `requireAllTokensPriced()`. Reverts when there is no code at `verifier`.
+  function isLiveBps(
+    address verifier
+  ) internal view returns (bool) {
+    require(
+      verifier.code.length != 0,
+      string.concat("BpsConfigLib: no code at verifier ", vm.toString(verifier), " - cannot tell its kind")
+    );
+    (bool ok, bytes memory ret) =
+      verifier.staticcall(abi.encodeCall(BpsFeeCommitteeVerifier.requireAllTokensPriced, ()));
+    return ok && ret.length == 32;
+  }
+
+  /// @notice True when the recorded verifier is a BpsFeeCommitteeVerifier on-chain.
+  ///         Reverts when there is no code at its address.
+  function isBpsVerifier(
+    Types.VerifierDeployment memory entry
+  ) internal view returns (bool) {
+    return isLiveBps(entry.addr);
+  }
+
+  /// @notice Why the record's `contract` contradicts the on-chain kind, or "" when it does
+  ///         not. Only the stock and BpsFeeCommitteeVerifier names are compared; any other
+  ///         name is left to the chain.
+  function kindMismatchError(
+    Types.VerifierDeployment memory entry,
+    bool liveIsBps
+  ) internal pure returns (string memory) {
+    string memory recorded = ConfigLib.verifierContractName(entry.contractName);
+    bool recordedStock = _eq(recorded, ConfigLib.DEFAULT_VERIFIER_CONTRACT);
+    bool recordedBps = _eq(recorded, BPS_VERIFIER_CONTRACT);
+    if (liveIsBps == recordedBps || (!recordedStock && !recordedBps)) return "";
+    return string.concat(
+      "verifier ",
+      ConfigLib.tagToString(entry.versionTag),
+      " at ",
+      vm.toString(entry.addr),
+      " is recorded as ",
+      recorded,
+      " but is ",
+      liveIsBps ? "a " : "not a ",
+      BPS_VERIFIER_CONTRACT,
+      " on-chain"
+    );
+  }
+
+  /// @notice Reverts unless the verifier recorded for `tag` on this chain is a
+  ///         BpsFeeCommitteeVerifier on-chain and its record does not say otherwise. The bps
+  ///         setters do not exist on a stock CommitteeVerifier, so nothing may be built for one.
   function requireBpsVerifier(
     Types.Deployment memory deployment,
     bytes4 tag
-  ) internal pure {
+  ) internal view {
     for (uint256 i = 0; i < deployment.verifiers.length; ++i) {
       if (deployment.verifiers[i].versionTag != tag) continue;
+      bool liveIsBps = isBpsVerifier(deployment.verifiers[i]);
+      string memory mismatch = kindMismatchError(deployment.verifiers[i], liveIsBps);
+      require(bytes(mismatch).length == 0, string.concat("BpsConfigLib: ", mismatch));
       require(
-        isBpsVerifier(deployment.verifiers[i]),
+        liveIsBps,
         string.concat(
           "BpsConfigLib: verifier ",
           ConfigLib.tagToString(tag),
           " on ",
           deployment.aliasName,
-          " is recorded as ",
-          ConfigLib.verifierContractName(deployment.verifiers[i].contractName),
-          ", not ",
+          " is not a ",
           BPS_VERIFIER_CONTRACT,
           " - bps settings apply only to a verifier deployed with make deploy-bps-verifier"
         )
@@ -213,7 +264,7 @@ library BpsConfigLib {
   ) internal view {
     Types.Deployment memory deployment = ConfigLib.readDeploymentOrEmpty(aliasName);
     for (uint256 i = 0; i < deployment.verifiers.length; ++i) {
-      if (deployment.verifiers[i].versionTag != tag || isBpsVerifier(deployment.verifiers[i])) continue;
+      if (deployment.verifiers[i].versionTag != tag || isRecordedAsBps(deployment.verifiers[i])) continue;
       revert(
         string.concat(
           context,

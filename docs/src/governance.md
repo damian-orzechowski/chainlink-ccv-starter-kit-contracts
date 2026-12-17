@@ -71,7 +71,7 @@ than the alias, a missing deployment record — exits 2, never 1, so CI can dist
 "the check broke" from real drift. Both drift and parity verify the connected chainid
 against the chain config before reading anything.
 
-Because the chainid has already matched, a recorded verifier, resolver or factory with **no
+Because the chainid has already matched, a recorded verifier, resolver, factory or price adapter with **no
 code** on that chain is a bad record, not a bad RPC: a `--broadcast` deploy whose
 transaction never landed (forge writes the record before sending), a deploy against a fork
 with the same chainid, a copy of another chain's file, or a hand-edited entry. Drift reports
@@ -112,7 +112,7 @@ Runs three legs and aggregates the worst result:
    recorded on both chains, recorded resolver salts and addresses identical,
    nothing left unrecorded, `gasForVerification` non-zero.
 2. **`runSource`** — on the source chain: the outbound implementation for the destination
-   selector, and the remote chain config.
+   selector, that verifier's own `versionTag` against the lane's, and the remote chain config.
 3. **`runDest`** — on the destination chain: the inbound implementation for the **lane's**
    `versionTag`, that the destination verifier's own immutable tag matches, and the signer
    set keyed by the source selector.

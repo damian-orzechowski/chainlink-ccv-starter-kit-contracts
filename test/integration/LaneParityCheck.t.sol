@@ -202,6 +202,32 @@ contract LaneParityCheckTest is CommitteeVerifierSetup {
     assertEq(script.checkSourceSide(lane, _dep()), 1, "router mismatch");
   }
 
+  /// @dev A record that files the v2 verifier under the lane's v1 tag, with the outbound map
+  ///      agreeing with the record: only the verifier's own tag shows the mismatch.
+  function test_sourceSide_recordedVerifierReportsAnotherTag() public {
+    _deploySecondVerifier();
+    BaseVerifier.RemoteChainConfigArgs[] memory remotes = new BaseVerifier.RemoteChainConfigArgs[](1);
+    remotes[0] = BaseVerifier.RemoteChainConfigArgs({
+      router: IRouter(ROUTER),
+      remoteChainSelector: DEST_SELECTOR,
+      allowlistEnabled: false,
+      feeUSDCents: FEE_USD_CENTS,
+      gasForVerification: GAS_FOR_VERIFICATION,
+      payloadSizeBytes: PAYLOAD_SIZE_BYTES
+    });
+    verifierV2.applyRemoteChainConfigUpdates(remotes);
+    VersionedVerifierResolver.OutboundImplementationArgs[] memory outbound =
+      new VersionedVerifierResolver.OutboundImplementationArgs[](1);
+    outbound[0] = VersionedVerifierResolver.OutboundImplementationArgs({
+      destChainSelector: DEST_SELECTOR, verifier: address(verifierV2)
+    });
+    resolver.applyOutboundImplementationUpdates(outbound);
+
+    Types.Deployment memory deployment = _dep();
+    deployment.verifiers[0].addr = address(verifierV2);
+    assertEq(script.checkSourceSide(_lane(), deployment), 1, "verifier tag differs from the lane tag");
+  }
+
   /// @dev Direction check: the signer set is NOT a source-side concern. It is not a lane
   ///      field either, so this side is handed no committee to be wrong about.
   function test_sourceSide_ignoresSignatureConfig() public view {
