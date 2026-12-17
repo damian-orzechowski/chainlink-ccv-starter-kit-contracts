@@ -958,6 +958,36 @@ library ConfigLib {
     );
   }
 
+  /// @notice Reverts unless the chain's CREATE2 factory is recorded and deployed. Every
+  ///         deploy after BootstrapFactory calls this before broadcasting: the factory must
+  ///         be the shared deployer's FIRST transaction (nonce 0) on each chain for its
+  ///         address, and the resolver's, to match the fleet. Any other deploy sent first
+  ///         consumes nonce 0 and loses that parity for good.
+  function requireFactoryBootstrapped(
+    Types.Deployment memory deployment,
+    string memory caller
+  ) internal view {
+    require(
+      deployment.factory != address(0),
+      string.concat(
+        caller,
+        ": no factory recorded for ",
+        deployment.aliasName,
+        " - run make bootstrap-factory first. It must be the deployer's first transaction (nonce 0) on the"
+        " chain, and this deploy would use that nonce up, breaking cross-chain address parity for good"
+      )
+    );
+    require(
+      deployment.factory.code.length != 0,
+      string.concat(
+        caller,
+        ": no code at the recorded factory ",
+        vm.toString(deployment.factory),
+        " - wrong --rpc-url, or a stale record?"
+      )
+    );
+  }
+
   function hasVerifierTag(
     Types.Deployment memory deployment,
     bytes4 tag

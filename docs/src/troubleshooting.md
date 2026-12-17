@@ -18,8 +18,11 @@ are always **0** clean, **1** finding, **2** could not run.
 | error / symptom | meaning | fix |
 |---|---|---|
 | `BootstrapFactory: deployer nonce != 0` | factory is not this account's first tx on the chain | use a fresh deployer at nonce 0, or accept a non-parity factory address on this chain only |
+| `DeployVerifier: no factory recorded …` / `DeployPriceAdapter: no factory recorded …` | the chain has no bootstrapped factory; the deploy would use up the deployer's nonce 0 | `make bootstrap-factory` first (then `deploy-resolver`), and only then the other deploys |
 | `DeployResolver: deployed address != predicted` | initcode differed (wrong profile, unpinned deps, different machine paths with metadata hash) | `npm ci`, default profile (`forge build`), confirm `bytecode_hash = "none"` |
 | `DeployVerifier: rmn must be non-zero` | chain config has zero or missing RMN | fix `config/chains/<alias>.json`; re-sync from CCIP API if needed |
+| `DeployVerifier: no code at rmn …` | the configured RMN is not a contract on this chain (wrong address, or wrong `--rpc-url`) | fix `config/chains/<alias>.json` — rmn is immutable on the verifier |
+| `DeployVerifier: the verifier recorded for tag … still holds …` | `ALLOW_TAG_REPLACE` would drop a verifier that still holds fees from the record, out of the sweep's reach | `make sweep-fees` first, then re-run the replace |
 | `DeployResolver: resolver.roles.owner unset` | the operator file's `resolver.roles` entry has no owner | set it before deploy — see [Deploying §2](deploy.md#2-deploy-the-resolver) |
 | `DeployVerifier: verifier.owner role unset` (or storageLocationsAdmin / feeAggregator) | no `verifiers[]` entry for this tag in the operator file | add the entry **before** deploy — see [Deploying §3](deploy.md#3-deploy-the-verifier) |
 | resolver addresses differ across chains | factory or initcode diverged | stop; do not configure on top — redeploy from a known-good build on the diverged chain |
@@ -66,7 +69,7 @@ are always **0** clean, **1** finding, **2** could not run.
 
 ## Things no check can catch
 
-- **Wrong `rmn` at deploy** — immutable, no getter; only prevention is careful review before `deploy-verifier`.
+- **Wrong `rmn` at deploy** — immutable, no getter. `deploy-verifier` refuses an address with no code, but any deployed contract passes: review it before deploying.
 - **Placeholder config applied cleanly** — drift and parity compare config to chain, not intent to production readiness.
 - **Retired lane still routable on-chain** — deleting a lane file stops configure scripts from mentioning it, but nothing automatically clears the outbound mapping; see [Operational notes](operations.md#rotating-a-verifier).
 - **Retired lane's `remoteChainConfig` on the source verifier** — the verifier keeps it in a mapping with no enumerating getter, so once the lane file is gone neither drift nor any script can see it. Pause the lane (`make pause-lane`) *before* moving its file out; see [Retiring a lane](configure.md#retiring-a-lane). (The destination committee, by contrast, is enumerable: drift flags it and `REMOVE_UNDECLARED_SIGNATURE_CONFIGS=true` revokes it.)
