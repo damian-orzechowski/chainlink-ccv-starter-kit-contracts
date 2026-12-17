@@ -470,6 +470,8 @@ contract BpsFeeCommitteeVerifierTest is Test {
 
   function test_getFee_constantPolicy_keepsBaseGasAndPayload() public {
     _setConstantFeeBps0();
+    // only gas and payload are under test here
+    // forge-lint: disable-next-line(unused-return)
     (, uint32 gas, uint32 payload) = verifier.getFee(DEST, _msg(tokenA, 1e18), "", bytes4(0));
     assertEq(gas, GAS);
     assertEq(payload, PAYLOAD);
@@ -496,17 +498,23 @@ contract BpsFeeCommitteeVerifierTest is Test {
     uint128 amount,
     bool floorEqualsCap
   ) public {
+    // casting to 'uint16' is safe because bound keeps each value within uint16
+    // forge-lint: disable-next-line(unsafe-typecast)
     minFee = uint16(bound(minFee, 1, type(uint16).max));
     if (floorEqualsCap) {
+      // forge-lint: disable-next-line(unsafe-typecast)
       feeBps = uint16(bound(feeBps, 0, 10_000));
       cap = minFee;
     } else {
       feeBps = 0;
+      // forge-lint: disable-next-line(unsafe-typecast)
       cap = uint16(bound(cap, minFee, type(uint16).max));
     }
     verifier.setFeeConfig(DEST, BpsFeeConfig({feeBps: feeBps, minFeeUSDCents: minFee, capUSDCents: cap, enabled: true}));
 
     uint256 value = (uint256(amount) * 100_000) / 1e18; // adapterA: 100_000 cents per token
+    // divides first on purpose: mirrors the contract, which applies bps to the adapter's cents
+    // forge-lint: disable-next-line(divide-before-multiply)
     uint256 expected = (value * feeBps) / 10_000;
     if (expected < minFee) expected = minFee;
     if (expected > cap) expected = cap;
