@@ -996,8 +996,9 @@ library ConfigLib {
 
   /// @notice Persist a deployment record to an explicit path (used by tests).
   /// @dev Whole-file replacement, so a deploy script must read the record first and set
-  ///      only its own contract's block. Redeploying a contract OVERRIDES its block; a
-  ///      config edit alone never reaches this path.
+  ///      only its own contract's block. A deploy script reverts over a block already on
+  ///      record unless its ALLOW_*_REPLACE waiver is set; a config edit alone never
+  ///      reaches this path.
   function writeDeploymentByPath(
     string memory path,
     Types.Deployment memory deployment

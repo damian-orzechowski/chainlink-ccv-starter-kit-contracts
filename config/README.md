@@ -295,6 +295,11 @@ tags unique per chain. `DeployVerifier` APPENDS an entry per deploy (a duplicate
 reverts; `ALLOW_TAG_REPLACE=true` replaces that entry, for redoing a deploy that went
 wrong before anything referenced it — never while it carries traffic).
 
+`BootstrapFactory`, `DeployResolver` and `DeployPriceAdapter` likewise revert when the
+record already names a factory, a resolver, or an adapter for that token, unless
+`ALLOW_FACTORY_REPLACE=true`, `ALLOW_RESOLVER_REPLACE=true` or `ALLOW_ADAPTER_REPLACE=true`
+is set.
+
 ```jsonc
 {
   "alias": "sepolia",

@@ -31,6 +31,9 @@ import {console2} from "forge-std/console2.sol";
 ///          calls acceptOwnership() to complete (out of band / via a Safe batch).
 ///      The deployer stays allowlisted either way, so the resolver deploy still works.
 ///
+/// @dev A factory already on record reverts before anything is broadcast;
+///      ALLOW_FACTORY_REPLACE=true deploys and records a new one instead.
+///
 /// Usage:
 ///   OUTPUT_MODE=EOA forge script script/deploy/BootstrapFactory.s.sol \
 ///     --sig "run(string)" sepolia --rpc-url $SEPOLIA_RPC_URL --broadcast --aws
@@ -43,6 +46,9 @@ contract BootstrapFactory is Script {
 
     address deployer = msg.sender;
     require(vm.getNonce(deployer) == 0, "BootstrapFactory: deployer nonce != 0 (address parity broken)");
+
+    Types.Deployment memory deployment = ConfigLib.readDeploymentOrEmpty(chainAlias);
+    _checkFactoryReplace(deployment, vm.envOr("ALLOW_FACTORY_REPLACE", false));
 
     // Allowlist the deployer so it can call createAndCall for the resolver deploy.
     address[] memory allowList = new address[](1);
@@ -70,7 +76,6 @@ contract BootstrapFactory is Script {
     }
 
     // Record the factory address (merges into any existing deployment record).
-    Types.Deployment memory deployment = ConfigLib.readDeploymentOrEmpty(chainAlias);
     deployment.factory = factory;
     deployment.factoryParams =
       Types.FactoryDeployParams({deployer: deployer, allowList: allowList, encodedArgs: abi.encode(allowList)});
@@ -80,5 +85,22 @@ contract BootstrapFactory is Script {
     }
     ConfigLib.writeDeployment(deployment);
     console2.log("  recorded ->", ConfigLib.deploymentPath(chainAlias));
+  }
+
+  /// @dev Reverts if the record already names a factory, unless explicitly waived.
+  function _checkFactoryReplace(
+    Types.Deployment memory deployment,
+    bool allowReplace
+  ) internal pure {
+    if (deployment.factory == address(0)) return;
+    require(
+      allowReplace,
+      string.concat(
+        "BootstrapFactory: a factory is already recorded for ",
+        deployment.aliasName,
+        " - set ALLOW_FACTORY_REPLACE=true to replace it"
+      )
+    );
+    console2.log("  WARN replacing recorded factory (ALLOW_FACTORY_REPLACE):", deployment.factory);
   }
 }

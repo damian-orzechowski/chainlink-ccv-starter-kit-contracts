@@ -52,6 +52,9 @@ params every deploy script records beside its address: the exact constructor arg
 These pin what was deployed — they do not move when config changes — and they feed
 `script/deploy/verify.sh` for source verification.
 
+A factory already in the record reverts before anything is broadcast, unless
+`ALLOW_FACTORY_REPLACE=true`.
+
 ## 2. Deploy the resolver
 
 ```bash
@@ -74,6 +77,9 @@ in-place so the resolver is immediately usable.
 
 The resolver takes no constructor arguments, so its fee aggregator is not set at deploy: it
 stays zero on-chain until you run `make set-fee-aggregator`.
+
+A resolver already in the record reverts before anything is broadcast, unless
+`ALLOW_RESOLVER_REPLACE=true`.
 
 **Confirm the resolver address matches the other chains before continuing.** Divergence
 here is silent and only surfaces later as fee-quoting reverts.

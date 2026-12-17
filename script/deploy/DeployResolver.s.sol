@@ -26,6 +26,9 @@ import {console2} from "forge-std/console2.sol";
 ///          before configuring (via script/ownership/AcceptOwnership or the b- handover
 ///          batch). Until then the factory remains the owner.
 ///
+/// @dev A resolver already on record reverts before anything is broadcast;
+///      ALLOW_RESOLVER_REPLACE=true deploys and records a new one instead.
+///
 /// Usage:
 ///   OUTPUT_MODE=EOA forge script script/deploy/DeployResolver.s.sol \
 ///     --sig "run(string)" sepolia --rpc-url $SEPOLIA_RPC_URL --broadcast --aws
@@ -43,6 +46,7 @@ contract DeployResolver is Script {
     Types.Deployment memory deployment = ConfigLib.readDeploymentOrEmpty(chainAlias);
 
     require(deployment.factory != address(0), "DeployResolver: factory not recorded; run BootstrapFactory first");
+    _checkResolverReplace(deployment, vm.envOr("ALLOW_RESOLVER_REPLACE", false));
     address configuredOwner = operator.resolver.roles.owner;
     require(configuredOwner != address(0), "DeployResolver: resolver.roles.owner unset");
 
@@ -82,5 +86,22 @@ contract DeployResolver is Script {
     console2.log("  recorded ->", ConfigLib.deploymentPath(chainAlias));
     console2.log("  ACTION: confirm this matches the resolver address on other chains.");
     console2.log("  ACTION: run set-fee-aggregator; the resolver's feeAggregator is unset until then.");
+  }
+
+  /// @dev Reverts if the record already names a resolver, unless explicitly waived.
+  function _checkResolverReplace(
+    Types.Deployment memory deployment,
+    bool allowReplace
+  ) internal pure {
+    if (deployment.resolver == address(0)) return;
+    require(
+      allowReplace,
+      string.concat(
+        "DeployResolver: a resolver is already recorded for ",
+        deployment.aliasName,
+        " - set ALLOW_RESOLVER_REPLACE=true to replace it"
+      )
+    );
+    console2.log("  WARN replacing recorded resolver (ALLOW_RESOLVER_REPLACE):", deployment.resolver);
   }
 }
