@@ -4,6 +4,7 @@ pragma solidity 0.8.26;
 // vm.serializeX accumulates into the object; only the final call returns the JSON.
 // forge-lint: disable-start(unused-return)
 
+import {PriceFeedLib} from "../price-adapters/PriceFeedLib.sol";
 import {Types} from "./Types.sol";
 import {FinalityCodec} from "@chainlink/contracts-ccip/contracts/libraries/FinalityCodec.sol";
 import {Vm, VmSafe} from "forge-std/Vm.sol";
@@ -653,6 +654,24 @@ library ConfigLib {
         ".gracePeriod to 0 as well"
       )
     );
+    // With a feed, the adapter constructor reverts InvalidGracePeriod outside these bounds.
+    require(
+      value == address(0)
+        || (gracePeriod >= PriceFeedLib.GRACE_PERIOD_MIN && gracePeriod <= PriceFeedLib.GRACE_PERIOD_MAX),
+      string.concat(
+        "ConfigLib: ",
+        key,
+        ".gracePeriod ",
+        vm.toString(gracePeriod),
+        " in ",
+        path,
+        " must be in [",
+        vm.toString(PriceFeedLib.GRACE_PERIOD_MIN),
+        ", ",
+        vm.toString(PriceFeedLib.GRACE_PERIOD_MAX),
+        "] seconds while a sequencerUptimeFeed is set"
+      )
+    );
   }
 
   function _requiredAddress(
@@ -1142,6 +1161,13 @@ library ConfigLib {
       raw[i] = tag[i];
     }
     return vm.toString(raw);
+  }
+
+  /// @dev For callers without the cheatcode handle (plain contracts like ValidateConfig's loader).
+  function addressToString(
+    address value
+  ) internal pure returns (string memory) {
+    return vm.toString(value);
   }
 
   // --------------------------------------------------------------------------
