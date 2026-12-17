@@ -128,6 +128,8 @@ contract StaleSafeBatchTest is CommitteeVerifierSetup {
   function _router(
     uint64 dest
   ) internal view returns (address) {
+    // only the router is under test; the allowlist return is ignored
+    // forge-lint: disable-next-line(unused-return)
     (BaseVerifier.RemoteChainConfigArgs memory current,) = verifier.getRemoteChainConfig(dest);
     return address(current.router);
   }
@@ -159,6 +161,8 @@ contract StaleSafeBatchTest is CommitteeVerifierSetup {
 
     (uint256 failedAt, bytes memory reason) = _execute(stale);
     assertEq(failedAt, 0, "the precondition reverts before the rewrite");
+    // the first 4 bytes of the revert data are the error selector
+    // forge-lint: disable-next-line(unsafe-typecast)
     assertEq(bytes4(reason), BatchPrecondition.StateChanged.selector, "StateChanged");
     assertEq(_router(DEST), address(0), "still paused");
   }
@@ -234,6 +238,8 @@ contract StaleSafeBatchTest is CommitteeVerifierSetup {
         " to stop a stale copy of it from undoing a later pause - run make deploy-batch-precondition first"
       )
     );
+    // the expected revert is the assertion; the return never materialises
+    // forge-lint: disable-next-line(unused-return)
     noPrecondition.batch();
   }
 

@@ -290,6 +290,8 @@ abstract contract BaseScript is Script {
     bytes memory data
   ) private pure returns (uint64[] memory dests) {
     if (data.length < 4) return dests;
+    // takes the first 4 bytes on purpose: the function selector
+    // forge-lint: disable-next-line(unsafe-typecast)
     bytes4 selector = bytes4(data);
     if (selector == CommitteeVerifier.applyRemoteChainConfigUpdates.selector) {
       BaseVerifier.RemoteChainConfigArgs[] memory args =
