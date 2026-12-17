@@ -40,7 +40,7 @@
 
 # CCIP_API_BASE overrides the API base URL. It must be https:// (anything else exits 2), a
 # non-default base exits 2 without --allow-custom-api-base and is warned about on stderr with it,
-# and every run prints the base it uses (see _ccip-api.sh).
+# and every run prints the scheme and host of the base it uses (see _ccip-api.sh).
 #
 # Exit codes: 0 clean | 1 drift-or-error | 2 could not run — no verdict either way (a missing
 # tool, a refused CCIP_API_BASE, or the source was unreachable; stderr names which). Same shape
@@ -178,11 +178,11 @@ cmd_discover() {
     trap "rm -f '$body' '$map'" EXIT
     local code
     code="$(ccip_api_get "${base}/chains?environment=${env}" "$body" 2> /dev/null)" || {
-        err "API_UNREACHABLE: ${base}/chains?environment=${env}"
+        err "API_UNREACHABLE: could not reach ${API_ORIGIN} for GET /chains?environment=${env}"
         exit 1
     }
     [ "$code" = "200" ] || {
-        err "API_UNREACHABLE: HTTP ${code} from ${base}/chains?environment=${env}"
+        err "API_UNREACHABLE: HTTP ${code} from ${API_ORIGIN} for GET /chains?environment=${env}"
         exit 1
     }
     for n in $(list_chains); do
@@ -214,7 +214,8 @@ main() {
     case "$sub" in
         discover | bootstrap | check | sync)
             API_BASE="$(ccip_api_base "$allow_custom")" || exit 2
-            echo "CCIP API: $API_BASE"
+            API_ORIGIN="$(ccip_api_origin "$API_BASE")"
+            echo "CCIP API: $API_ORIGIN"
             ;;
     esac
     case "$sub" in

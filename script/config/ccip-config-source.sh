@@ -63,12 +63,13 @@ esac
     exit 3
 }
 BASE_URL="$(ccip_api_base "$ALLOW_CUSTOM_API_BASE")" || exit 3
+API_ORIGIN="$(ccip_api_origin "$BASE_URL")"
 
 body_file="$(mktemp)"
 trap 'rm -f "$body_file"' EXIT
 
 http_code="$(ccip_api_get "${BASE_URL}/chains/${SELECTOR}" "$body_file" 2> /dev/null)" || {
-    err "API_UNREACHABLE: could not reach ${BASE_URL}/chains/${SELECTOR} (network error/timeout after retries) - retry later or fix CCIP_API_BASE"
+    err "API_UNREACHABLE: could not reach ${API_ORIGIN} for GET /chains/${SELECTOR} (network error/timeout after retries) - retry later or fix CCIP_API_BASE"
     exit 5
 }
 
@@ -81,7 +82,7 @@ case "$http_code" in
         exit 4
         ;;
     *)
-        err "API_UNREACHABLE: HTTP ${http_code} from ${BASE_URL}/chains/${SELECTOR} (server error/flake, not drift) - retry later"
+        err "API_UNREACHABLE: HTTP ${http_code} from ${API_ORIGIN} for GET /chains/${SELECTOR} (server error/flake, not drift) - retry later"
         exit 5
         ;;
 esac
@@ -89,7 +90,7 @@ esac
 # A 200 with an unparsable body is an upstream problem, not a schema problem: check it
 # first so the error names the real cause.
 jq -e . "$body_file" > /dev/null 2>&1 || {
-    err "BAD_BODY: HTTP 200 from ${BASE_URL}/chains/${SELECTOR} but the body is not valid JSON"
+    err "BAD_BODY: HTTP 200 from ${API_ORIGIN} for GET /chains/${SELECTOR} but the body is not valid JSON"
     exit 6
 }
 

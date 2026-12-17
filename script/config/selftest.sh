@@ -435,6 +435,17 @@ rc=$?
 check "source exits 3" "$rc" "3"
 check "curl never called" "$(curl_called)" "no"
 
+echo "api: a refused base never echoes its value"
+for bad in "https://user:s3cr3t-L10@mirror.example/v2" "https://mirror.example/v2?key=s3cr3t-L10" "http://mirror.example/v2#s3cr3t-L10"; do
+    rm -f "$CURL_LOG"
+    out="$(CCIP_API_BASE="$bad" src 1111)"
+    rc=$?
+    check "'${bad%%s3cr3t*}…': source exits 3" "$rc" "3"
+    check "'${bad%%s3cr3t*}…': names BAD_API_BASE" "$(echo "$out" | grep -c BAD_API_BASE)" "1"
+    check "'${bad%%s3cr3t*}…': secret not in output" "$(echo "$out" | grep -c s3cr3t-L10)" "0"
+    check "'${bad%%s3cr3t*}…': curl never called" "$(curl_called)" "no"
+done
+
 echo "api: the default base is quiet and the request is pinned to https"
 rm -f "$CURL_LOG"
 out="$(src 1111)"
@@ -460,7 +471,7 @@ rm -f "$CURL_LOG"
 out="$(CCIP_API_BASE=https://mirror.example:8443/v2/ src 1111 --allow-custom-api-base)"
 rc=$?
 check "still runs (fake exits 5)" "$rc" "5"
-check "WARN names the base" "$(echo "$out" | grep -c 'WARN.*https://mirror.example:8443/v2')" "1"
+check "WARN names the host" "$(echo "$out" | grep -c 'WARN: CUSTOM CCIP API BASE https://mirror.example:8443 ')" "1"
 check "trailing slash stripped" "$(curl_has https://mirror.example:8443/v2/chains/1111)" "1"
 
 echo "api: a selector that is not 1-20 digits is refused before any request"
@@ -494,15 +505,15 @@ rc=$?
 check "sync exits 2" "$rc" "2"
 check "file unchanged" "$(hash_of "$CFG")" "$before"
 
-echo "api: check/sync always print the base they use"
+echo "api: check/sync always print the host of the base they use"
 out="$(run check fixture)"
-check "default base printed" "$(echo "$out" | grep -cxF 'CCIP API: https://api.ccip.chain.link/v2')" "1"
+check "default base printed" "$(echo "$out" | grep -cxF 'CCIP API: https://api.ccip.chain.link')" "1"
 check "default base not warned about" "$(echo "$out" | grep -c 'CUSTOM CCIP API BASE')" "0"
 out="$(CCIP_API_BASE=https://mirror.example/v2 run check fixture --allow-custom-api-base)"
 rc=$?
 check "allowed override: check runs (exit 0)" "$rc" "0"
-check "override printed" "$(echo "$out" | grep -cxF 'CCIP API: https://mirror.example/v2')" "1"
-check "override warned about" "$(echo "$out" | grep -c 'WARN: CUSTOM CCIP API BASE https://mirror.example/v2')" "1"
+check "override printed" "$(echo "$out" | grep -cxF 'CCIP API: https://mirror.example')" "1"
+check "override warned about" "$(echo "$out" | grep -c 'WARN: CUSTOM CCIP API BASE https://mirror.example ')" "1"
 out="$(CCIP_API_BASE=https://mirror.example/v2 run --allow-custom-api-base check fixture)"
 rc=$?
 check "the flag is accepted before the subcommand too" "$rc" "0"
@@ -536,6 +547,64 @@ check "--env testnet: requests the testnet catalog" "$(curl_has 'https://api.cci
 check "--env testnet: prints the environment" "$(echo "$out" | grep -c '^Environment: testnet')" "1"
 check "--proto =https" "$(grep -A1 -xF -- --proto "$CURL_LOG" | tail -1)" "=https"
 check "--proto-redir =https" "$(grep -A1 -xF -- --proto-redir "$CURL_LOG" | tail -1)" "=https"
+
+echo "api: a key in the path of a well-formed base is never echoed"
+SECRET_BASE="https://mirror.example:8443/v3/s3cr3t-L10"
+# A fake `curl` that answers with the HTTP status in FAKE_HTTP_CODE and a body that is not JSON.
+STATUS_BIN="$TMP/statusbin"
+mkdir -p "$STATUS_BIN"
+cat > "$STATUS_BIN/curl" <<'SH'
+#!/usr/bin/env bash
+while [ $# -gt 0 ]; do
+    [ "$1" = "-o" ] && printf 'not json' > "$2"
+    shift
+done
+printf '%s' "$FAKE_HTTP_CODE"
+SH
+chmod +x "$STATUS_BIN/curl"
+# hides_path <label> <output>: the output names the host of SECRET_BASE and nothing of its path.
+hides_path() {
+    check "$1: names the host" "$(echo "$2" | grep -q 'https://mirror\.example:8443' && echo yes || echo no)" "yes"
+    check "$1: path not in output" "$(echo "$2" | grep -c -e 'mirror\.example:8443/' -e 's3cr3t-L10')" "0"
+}
+rm -f "$CURL_LOG"
+out="$(CCIP_API_BASE="$SECRET_BASE" src 1111)"
+rc=$?
+check "source, refused: exits 3" "$rc" "3"
+check "source, refused: names CUSTOM_API_BASE_REFUSED" "$(echo "$out" | grep -c CUSTOM_API_BASE_REFUSED)" "1"
+check "source, refused: curl never called" "$(curl_called)" "no"
+hides_path "source, refused" "$out"
+rm -f "$CURL_LOG"
+out="$(CCIP_API_BASE="$SECRET_BASE" src 1111 --allow-custom-api-base)"
+rc=$?
+check "source, unreachable: exits 5" "$rc" "5"
+check "source, unreachable: WARNs" "$(echo "$out" | grep -c 'WARN: CUSTOM CCIP API BASE')" "1"
+check "source, unreachable: names API_UNREACHABLE" "$(echo "$out" | grep -c API_UNREACHABLE)" "1"
+check "source, unreachable: the request keeps the path" "$(curl_has "$SECRET_BASE/chains/1111")" "1"
+hides_path "source, unreachable" "$out"
+out="$(CCIP_API_BASE="$SECRET_BASE" FAKE_HTTP_CODE=500 PATH="$STATUS_BIN:$PATH" bash "$SRC" 1111 --allow-custom-api-base 2>&1)"
+rc=$?
+check "source, HTTP 500: exits 5" "$rc" "5"
+check "source, HTTP 500: names it" "$(echo "$out" | grep -c 'API_UNREACHABLE: HTTP 500')" "1"
+hides_path "source, HTTP 500" "$out"
+out="$(CCIP_API_BASE="$SECRET_BASE" FAKE_HTTP_CODE=200 PATH="$STATUS_BIN:$PATH" bash "$SRC" 1111 --allow-custom-api-base 2>&1)"
+rc=$?
+check "source, body not JSON: exits 6" "$rc" "6"
+check "source, body not JSON: names BAD_BODY" "$(echo "$out" | grep -c BAD_BODY)" "1"
+hides_path "source, body not JSON" "$out"
+out="$(CCIP_API_BASE="$SECRET_BASE" run check fixture --allow-custom-api-base)"
+check "check: prints the host" "$(echo "$out" | grep -cxF 'CCIP API: https://mirror.example:8443')" "1"
+hides_path "check" "$out"
+out="$(CCIP_API_BASE="$SECRET_BASE" PATH="$FAKEBIN:$PATH" bash "$SYNC" discover --allow-custom-api-base 2>&1)"
+rc=$?
+check "discover, unreachable: exits 1" "$rc" "1"
+check "discover, unreachable: names API_UNREACHABLE" "$(echo "$out" | grep -c API_UNREACHABLE)" "1"
+hides_path "discover, unreachable" "$out"
+out="$(CCIP_API_BASE="$SECRET_BASE" FAKE_HTTP_CODE=500 PATH="$STATUS_BIN:$PATH" bash "$SYNC" discover --allow-custom-api-base 2>&1)"
+rc=$?
+check "discover, HTTP 500: exits 1" "$rc" "1"
+check "discover, HTTP 500: names it" "$(echo "$out" | grep -c 'API_UNREACHABLE: HTTP 500')" "1"
+hides_path "discover, HTTP 500" "$out"
 
 # ---------------------------------------------------------------- discover listing
 # A fake `curl` that serves a two-chain catalog: 1111 is configured as `fixture`, 2222 is not.
