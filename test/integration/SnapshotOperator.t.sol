@@ -145,6 +145,8 @@ contract SnapshotOperatorTest is CommitteeVerifierSetup {
   function test_writeSnapshot_escapesControlCharacters() public {
     bytes memory allControl = new bytes(32);
     for (uint256 i = 0; i < 32; ++i) {
+      // casting to 'uint8' is safe because i < 32
+      // forge-lint: disable-next-line(unsafe-typecast)
       allControl[i] = bytes1(uint8(i));
     }
     string[] memory locations = new string[](5);
@@ -193,6 +195,8 @@ contract SnapshotOperatorTest is CommitteeVerifierSetup {
           )
         )
       );
+      // the expected revert is the assertion; the return never materialises
+      // forge-lint: disable-next-line(unused-return)
       script.writeSnapshot(string.concat(ALIAS, "-invalid-utf8"), snapped);
     }
   }
