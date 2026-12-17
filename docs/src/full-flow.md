@@ -246,7 +246,7 @@ export TAG=0x00010001   # same tag variable as above — substitute your own
 # factory (if factory.owner != deployer)
 make accept-owner CHAIN=sepolia TARGET=factory        RPC_URL=$SEPOLIA_RPC_URL OUTPUT_MODE=EOA
 
-# resolver (if resolver.owner != deployer — not needed when deployer was accepted in-place at deploy)
+# resolver (if resolver.roles.owner != deployer)
 make accept-owner CHAIN=sepolia TARGET=resolver       RPC_URL=$SEPOLIA_RPC_URL OUTPUT_MODE=EOA
 
 # verifier owner (if verifiers[].roles.owner != deployer)
