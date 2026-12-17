@@ -51,12 +51,19 @@ contract DeployVerifier is Script {
     ConfigLib.assertChainMatches(chainConfig, chainAlias);
     Types.OperatorConfig memory operator = ConfigLib.readOperator(chainAlias);
     Types.Deployment memory deployment = ConfigLib.readDeploymentOrEmpty(chainAlias);
+    // This CREATE must not be the deployer's nonce-0 transaction on a fresh chain.
+    ConfigLib.requireFactoryBootstrapped(deployment, "DeployVerifier");
     // Everything this verifier is declared with is per tag and precedes the deploy:
     // reverts unless config/operator/chains/<alias>.json declares an entry for it.
     Types.VerifierConfig memory verifierConfig = ConfigLib.verifierConfigByTag(operator, versionTag);
     Types.VerifierRoles memory verifierRoles = verifierConfig.roles;
 
     require(chainConfig.rmn != address(0), "DeployVerifier: rmn must be non-zero");
+    requireRmnDeployed(chainConfig.rmn);
+    // Only for a replace: without the waiver a recorded tag reverts in _recordVerifier.
+    if (vm.envOr("ALLOW_TAG_REPLACE", false) && ConfigLib.hasVerifierTag(deployment, versionTag)) {
+      requireNoFeeBalance(ConfigLib.verifierByTag(deployment, versionTag), chainConfig.feeTokens, versionTag);
+    }
     require(verifierRoles.owner != address(0), "DeployVerifier: verifier.owner role unset");
     require(
       verifierRoles.storageLocationsAdmin != address(0), "DeployVerifier: verifier.storageLocationsAdmin role unset"
@@ -138,6 +145,55 @@ contract DeployVerifier is Script {
     bytes4 versionTag
   ) internal virtual returns (CommitteeVerifier) {
     return new CommitteeVerifier(dynamicConfig, storageLocations, rmn, versionTag);
+  }
+
+  /// @notice Reverts unless `rmn` has code. It is immutable on the verifier, so a wrong
+  ///         address is only fixed by a redeploy under a new tag.
+  function requireRmnDeployed(
+    address rmn
+  ) public view {
+    require(
+      rmn.code.length != 0,
+      string.concat(
+        "DeployVerifier: no code at rmn ",
+        vm.toString(rmn),
+        " in config/chains - wrong address, or wrong --rpc-url? It is immutable on the verifier"
+      )
+    );
+  }
+
+  /// @notice Reverts while `previous` holds any configured fee token. ALLOW_TAG_REPLACE drops
+  ///         it from the record, and SweepFees sweeps only recorded verifiers, so fees left
+  ///         on it would be stranded there. Skips a codeless `previous` and unreadable tokens:
+  ///         there is nothing a sweep could move.
+  function requireNoFeeBalance(
+    address previous,
+    address[] memory feeTokens,
+    bytes4 versionTag
+  ) public view {
+    if (previous.code.length == 0) return;
+    for (uint256 i = 0; i < feeTokens.length; ++i) {
+      if (feeTokens[i].code.length == 0) continue;
+      // A plain staticcall, not IERC20: an entry that is not an ERC20 is skipped, not fatal.
+      (bool ok, bytes memory ret) = feeTokens[i].staticcall(abi.encodeWithSignature("balanceOf(address)", previous));
+      if (!ok || ret.length < 32) continue;
+      uint256 balance = abi.decode(ret, (uint256));
+      require(
+        balance == 0,
+        string.concat(
+          "DeployVerifier: the verifier recorded for tag ",
+          ConfigLib.tagToString(versionTag),
+          " (",
+          vm.toString(previous),
+          ") still holds ",
+          vm.toString(balance),
+          " of fee token ",
+          vm.toString(feeTokens[i]),
+          " - sweep it first (make sweep-fees): replacing the tag drops it from the record, and the sweep"
+          " only reaches recorded verifiers"
+        )
+      );
+    }
   }
 
   /// @dev Recorded as the entry's `contract`; verify.sh maps it to the source to verify.

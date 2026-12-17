@@ -46,6 +46,8 @@ contract DeployPriceAdapter is Script {
     ConfigLib.assertChainMatches(chainConfig, chainAlias);
     Types.OperatorConfig memory operator = ConfigLib.readOperator(chainAlias);
     Types.Deployment memory deployment = ConfigLib.readDeploymentOrEmpty(chainAlias);
+    // This CREATE must not be the deployer's nonce-0 transaction on a fresh chain.
+    ConfigLib.requireFactoryBootstrapped(deployment, "DeployPriceAdapter");
     // Reverts unless config/operator/chains/<alias>.json declares an adapter for it.
     Types.PriceAdapterConfig memory config = ConfigLib.priceAdapterConfigByToken(operator, token);
 

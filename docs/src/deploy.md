@@ -223,7 +223,10 @@ the `bpsFeeConfig` bounds (`feeBps <= 10000`, `capUSDCents >= minFeeUSDCents`, a
 `minFeeUSDCents` when enabled) and rejects bps settings aimed at a verifier recorded as a
 stock `CommitteeVerifier`. `make drift` compares all three against the chain.
 
-Order on each chain:
+Order on each chain, once `make bootstrap-factory` and `make deploy-resolver` (steps 1 and 2
+above) have run there. The factory must be the deployer's first transaction on the chain, so
+`deploy-price-adapter` and `deploy-verifier` / `deploy-bps-verifier` refuse to run until it is
+recorded: sending either first would use up nonce 0 and break address parity for good.
 
 1. `make deploy-price-adapter` for each token.
 2. `make deploy-bps-verifier`, then the usual configure steps, `apply-remote-config` first.
