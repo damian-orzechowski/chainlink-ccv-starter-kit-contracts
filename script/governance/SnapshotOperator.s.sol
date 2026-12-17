@@ -376,8 +376,10 @@ contract SnapshotOperator is BaseScript {
 
   /// @notice Serialises a snapshot in the `config/operator/chains` schema.
   /// @dev Assembled by hand: vm.serialize* has no array-of-objects form (same approach as
-  ///      `ConfigLib.writeDeploymentByPath`). vm.writeJson re-parses the result, so a
-  ///      malformed string fails here rather than at the next load.
+  ///      `ConfigLib.writeDeploymentByPath`). vm.writeJson does not validate: malformed
+  ///      text is saved as one JSON string and fails only at the next load. So every string
+  ///      value goes through `_quoted`, which escapes it and reverts on invalid UTF-8 before
+  ///      anything is written.
   /// @param policies `requireAllTokensPriced` per bps verifier tag; written only on those
   ///        entries (ValidateConfig rejects the key on a stock verifier).
   /// @return path The file written.
