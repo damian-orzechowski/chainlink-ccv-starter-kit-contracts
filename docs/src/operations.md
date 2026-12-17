@@ -81,15 +81,37 @@ the committee alongside the verifier if that overlap matters.
 
 `SweepFees` (`make sweep-fees CHAIN=… RPC_URL=… OUTPUT_MODE=…`) withdraws accumulated fee
 tokens to the configured aggregators; `BalanceReport` (`make balance-report`, read-only)
-shows what is there first. Both cover **every recorded verifier** and the resolver, each
-gated independently: a contract whose aggregator is zero on-chain *and* in `config/operator`
-is skipped as not in use, while an aggregator named on only one side — or named
-differently — reverts the build as drift.
+shows what is there first. Both cover **every recorded verifier** and the resolver — the
+resolver is where OnRamp sends the CCV fees — each gated independently.
+
+A sweep fails per contract and per token, never per chain. A contract whose aggregator is
+zero on-chain *and* in `config/operator` is skipped as not in use. A contract that cannot
+be swept safely is skipped with a `WARN SKIP` line saying why: no code at its recorded
+address, the wrong contract there, no roles entry for its tag, or an aggregator named on
+only one side of chain/config or named differently (drift). The other contracts are still
+swept, and the run ends with a `WARN` counting what it skipped. Skipping moves no funds, so
+nothing is ever sent to an aggregator the config does not name. Fix the skipped entries
+(`make drift` reports the contract drift) and sweep again.
 
 `feeTokens` is optional per chain: absent means an empty list, which makes the fee scripts
-no-op rather than fail. Every listed entry must be a real ERC20 with code — a zero
-address, a codeless address, or a reverting `balanceOf` fails the build with the entry
-named, rather than being read as an empty balance.
+no-op rather than fail. A listed entry that is a zero address, a codeless address, or
+reverts `balanceOf` is skipped with a `WARN SKIP`, rather than read as an empty balance or
+blocking the other tokens.
+
+A token that reverts on **transfer** — paused, or the aggregator blacklisted — cannot be
+detected at build time, and it reverts the whole Safe batch (MultiSend is atomic). Narrow
+the sweep around it:
+
+```bash
+# only the resolver, only the listed fee tokens; writes out/safe/<alias>/sweep-fees-resolver.json
+make sweep-fees CHAIN=sepolia RPC_URL=$SEPOLIA_RPC_URL OUTPUT_MODE=SAFE SAFE_ADDRESS=0x... \
+  SWEEP_TARGET=resolver SWEEP_TOKENS=0xTokenA,0xTokenB
+```
+
+`SWEEP_TARGET` is `resolver` or a recorded verifier's versionTag (default: every contract);
+a targeted run writes its own batch, `sweep-fees-<target>.json`, beside the full one.
+`SWEEP_TOKENS` is a comma-separated subset of `feeTokens` (default: all of them); an
+address not in `feeTokens` is rejected as a typo.
 
 Zero-balance tokens are omitted from each staged call **by default**
 (`SKIP_ZERO_BALANCES` defaults to true), and a contract with nothing sweepable gets no
@@ -98,8 +120,8 @@ balance — for Safe batches executed long after they are built, where fees accr
 build and execution.
 
 `--rpc-url` is required, including in SAFE mode: the scripts read balances and the
-on-chain aggregators at build time, and without an RPC the run reverts on the first
-reachability check (`BaseScript: no code at verifier …`).
+on-chain aggregators at build time. Without one the run reverts at the start on the
+chain-id check (`ConfigLib: chainid is 31337 but …`), before any contract is read.
 
 ## Storage locations
 

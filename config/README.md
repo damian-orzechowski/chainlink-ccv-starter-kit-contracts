@@ -65,9 +65,9 @@ accepts it. The loader rejects any key outside this set, so operator data cannot
 > in `BalanceReport`, sweep and hand-edit it out — the sync will not re-add it.
 >
 > ⚠️ Every entry must be a real ERC20 **with code**. A zero address, a codeless address,
-> or a `balanceOf` that reverts fails the `SweepFees` build with the offending entry named —
-> a broken entry is a misconfiguration, never treated as an empty balance. `BalanceReport`
-> flags such an entry as `UNREADABLE`.
+> or a `balanceOf` that reverts is skipped by `SweepFees` with a `WARN SKIP` naming the
+> entry — never read as an empty balance, and never blocking the healthy tokens. Fix or
+> remove it. `BalanceReport` flags such an entry as `UNREADABLE`.
 
 ## `operator/lanes/<source>-to-<dest>.json`
 

@@ -81,7 +81,7 @@ the target does not broadcast, or broadcasts unconditionally as EOA.
 
 | Target | Purpose | Caller | Mode | Key inputs |
 |---|---|---|---|---|
-| `make sweep-fees` | withdraw fee-token balances to the aggregators | any (permissionless) | eoa,safe | CHAIN, RPC_URL, SAFE_ADDRESS (mode=safe only) |
+| `make sweep-fees` | withdraw fee-token balances to the aggregators | any (permissionless) | eoa,safe | CHAIN, RPC_URL, SAFE_ADDRESS (mode=safe only); optional SWEEP_TARGET, SWEEP_TOKENS, SKIP_ZERO_BALANCES |
 | `make balance-report` | read-only fee balances (no OUTPUT_MODE, no broadcast) | any | n/a | CHAIN, RPC_URL |
 
 ## Governance
