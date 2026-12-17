@@ -13,6 +13,9 @@ import {console2} from "forge-std/console2.sol";
 ///      CommitteeVerifier, separate from the contract owner. Current admin proposes;
 ///      new admin accepts (AcceptStorageLocationsAdmin).
 /// @dev Target call: CommitteeVerifier.transferStorageLocationsAdmin(address).
+/// @dev A no-op when the configured admin already holds the role: the transfer to the
+///      current admin reverts CannotTransferToSelf, so nothing is staged and any earlier
+///      batch for the verifier is removed.
 contract TransferStorageLocationsAdmin is BaseScript {
   /// @notice Single source of truth for the transfer-storageLocationsAdmin calldata.
   function callFor(
@@ -29,24 +32,35 @@ contract TransferStorageLocationsAdmin is BaseScript {
     bytes4 versionTag
   ) external {
     _initOutput(chainAlias);
+    _run(ConfigLib.readDeployment(chainAlias), ConfigLib.readOperator(chainAlias), versionTag);
+  }
 
-    Types.Deployment memory deployment = ConfigLib.readDeployment(chainAlias);
-
+  /// @dev run() past output selection, with its config reads as parameters so a test can
+  ///      drive it without the env or `config/`. Every path ends in the one `_flush`.
+  function _run(
+    Types.Deployment memory deployment,
+    Types.OperatorConfig memory operator,
+    bytes4 versionTag
+  ) internal {
     address verifier = ConfigLib.verifierByTag(deployment, versionTag);
     _assertReachable(verifier, "verifier");
-    // SAFE-only: EOA runs execute now, so forge's pre-broadcast simulation already
-    // reverts on a non-admin sender. Only a deferred batch can hide the mismatch.
-    if (outputMode == OutputMode.SAFE) requireExecutorIsCurrentAdmin(verifier, outputSafeAddress);
-    address proposedAdmin =
-      ConfigLib.verifierConfigByTag(ConfigLib.readOperator(chainAlias), versionTag).roles.storageLocationsAdmin;
+    address proposedAdmin = ConfigLib.verifierConfigByTag(operator, versionTag).roles.storageLocationsAdmin;
     require(proposedAdmin != address(0), "storageLocationsAdmin role unset");
 
     console2.log("[TransferStorageLocationsAdmin] versionTag:", ConfigLib.tagToString(versionTag));
     console2.log("  verifier:", verifier);
-    console2.log("  storageLocationsAdmin PROPOSED to:", proposedAdmin);
-    console2.log("  (must acceptStorageLocationsAdmin() to take effect)");
-
-    _stage(callFor(verifier, proposedAdmin));
+    if (CommitteeVerifier(verifier).getStorageLocationsAdmin() == proposedAdmin) {
+      // Checked before the executor preflight: there is nothing for any executor to do.
+      console2.log("  SKIP: the configured storageLocationsAdmin already holds the role - nothing to propose");
+    } else {
+      // SAFE-only: EOA runs execute now, so forge's pre-broadcast simulation already
+      // reverts on a non-admin sender. Only a deferred batch can hide the mismatch.
+      if (outputMode == OutputMode.SAFE) requireExecutorIsCurrentAdmin(verifier, outputSafeAddress);
+      console2.log("  storageLocationsAdmin PROPOSED to:", proposedAdmin);
+      console2.log("  (must acceptStorageLocationsAdmin() to take effect)");
+      _stage(callFor(verifier, proposedAdmin));
+    }
+    // Reached with nothing staged too, so a stale batch from an earlier run is removed.
     _flush(string.concat("transfer-storage-locations-admin-", ConfigLib.tagToString(versionTag)));
   }
 

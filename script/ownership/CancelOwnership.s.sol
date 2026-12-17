@@ -48,6 +48,6 @@ contract CancelOwnership is BaseScript {
     console2.log("  clearing any pending owner (re-proposing address(0))");
 
     _stage(callFor(to));
-    _flush(string.concat("cancel-owner-", target));
+    _flush(string.concat("cancel-owner-", ConfigLib.canonicalTarget(target)));
   }
 }

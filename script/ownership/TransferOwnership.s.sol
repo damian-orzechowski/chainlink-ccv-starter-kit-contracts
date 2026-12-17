@@ -4,6 +4,7 @@ pragma solidity 0.8.26;
 import {BaseScript} from "../../src/lib/BaseScript.sol";
 import {ConfigLib} from "../../src/lib/ConfigLib.sol";
 import {Types} from "../../src/lib/Types.sol";
+import {Ownable2Step} from "@chainlink/contracts/src/v0.8/shared/access/Ownable2Step.sol";
 import {IOwnable} from "@chainlink/contracts/src/v0.8/shared/interfaces/IOwnable.sol";
 import {console2} from "forge-std/console2.sol";
 
@@ -19,6 +20,9 @@ import {console2} from "forge-std/console2.sol";
 /// @dev Preflight reads chain state, so --rpc-url is required even in SAFE mode. In SAFE
 ///      mode the batch is refused unless SAFE_ADDRESS is the current on-chain owner; EOA
 ///      runs get the same guarantee from forge's pre-broadcast simulation reverting.
+/// @dev A no-op when the configured owner already owns the target: transferOwnership to
+///      the current owner reverts CannotTransferToSelf, so nothing is staged and any
+///      earlier batch for the target is removed.
 ///
 /// Usage:
 ///   OUTPUT_MODE=SAFE forge script script/ownership/TransferOwnership.s.sol \
@@ -36,24 +40,37 @@ contract TransferOwnership is BaseScript {
     string calldata target
   ) external {
     _initOutput(chainAlias);
+    _run(ConfigLib.readDeployment(chainAlias), ConfigLib.readOperator(chainAlias), target);
+  }
 
-    Types.Deployment memory deployment = ConfigLib.readDeployment(chainAlias);
-    Types.OperatorConfig memory operator = ConfigLib.readOperator(chainAlias);
-
+  /// @dev run() past output selection, with its config reads as parameters so a test can
+  ///      drive it without the env or `config/`. Every path ends in the one `_flush`.
+  function _run(
+    Types.Deployment memory deployment,
+    Types.OperatorConfig memory operator,
+    string memory rawTarget
+  ) internal {
+    // One spelling per contract, for the logs and above all the batch file name.
+    string memory target = ConfigLib.canonicalTarget(rawTarget);
     address to = ConfigLib.targetAddress(deployment, target);
     address proposedOwner = ConfigLib.targetOwner(operator, target);
     require(proposedOwner != address(0), string.concat("TransferOwnership: ", target, " owner role unset"));
     _assertReachable(to, target);
-    // SAFE-only: EOA runs execute now, so forge's pre-broadcast simulation already
-    // reverts on a non-owner sender.
-    if (outputMode == OutputMode.SAFE) requireExecutorIsCurrentOwner(to, outputSafeAddress);
 
     console2.log("[TransferOwnership]", target);
     console2.log("  target:", to);
-    console2.log("  owner PROPOSED to:", proposedOwner);
-    console2.log("  (must acceptOwnership() to take effect)");
-
-    _stage(callFor(to, proposedOwner));
+    if (Ownable2Step(to).owner() == proposedOwner) {
+      // Checked before the executor preflight: there is nothing for any executor to do.
+      console2.log("  SKIP: the configured owner already owns it - nothing to propose");
+    } else {
+      // SAFE-only: EOA runs execute now, so forge's pre-broadcast simulation already
+      // reverts on a non-owner sender.
+      if (outputMode == OutputMode.SAFE) requireExecutorIsCurrentOwner(to, outputSafeAddress);
+      console2.log("  owner PROPOSED to:", proposedOwner);
+      console2.log("  (must acceptOwnership() to take effect)");
+      _stage(callFor(to, proposedOwner));
+    }
+    // Reached with nothing staged too, so a stale batch from an earlier run is removed.
     _flush(string.concat("transfer-owner-", target));
   }
 }

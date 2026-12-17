@@ -41,6 +41,6 @@ contract AcceptOwnership is BaseScript {
     console2.log("[AcceptOwnership]", target, "->", to);
 
     _stage(callFor(to));
-    _flush(string.concat("accept-owner-", target));
+    _flush(string.concat("accept-owner-", ConfigLib.canonicalTarget(target)));
   }
 }
