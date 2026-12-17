@@ -22,7 +22,8 @@
 #                       --allow-custom-api-base, or the selector is not 1-20 digits
 #   4  NOT_FOUND        HTTP 404 - no chain for this selector
 #   5  API_UNREACHABLE  network error / timeout / 5xx (flake, not drift - retry later)
-#   6  BAD_BODY         200 but chainConfig lacks an active core entry
+#   6  BAD_BODY         200 but chainConfig lacks an active core entry, or the body is for
+#                       a different chain selector than the one requested
 #   7  NOT_EVM          the chain exists but its family is not EVM (Solana, Aptos, ...);
 #                       this kit is EVM-only (Foundry/cast, 20-byte addresses)
 #
@@ -99,6 +100,12 @@ family="$(jq -r '(.chain.chainFamily // "EVM") | ascii_downcase' "$body_file")"
 if [ "$family" != "evm" ]; then
     err "NOT_EVM: selector ${SELECTOR} is a ${family} chain. This kit is EVM-only; its addresses and tooling (forge/cast) do not apply."
     exit 7
+fi
+
+served="$(jq -r '.chain.chainSelector // empty | tostring' "$body_file")"
+if [ "$served" != "$SELECTOR" ]; then
+    err "BAD_BODY: requested selector ${SELECTOR} but the response is for selector '${served}'"
+    exit 6
 fi
 
 # Key mapping API -> repo schema: rmn (API) -> rmn (repo, the ARMProxy). act(k) REQUIRES an active

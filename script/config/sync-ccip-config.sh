@@ -137,7 +137,7 @@ cmd_bootstrap() {
     fi
 
     local rc=0
-    bash "$HERE/_bootstrap-chain.sh" "$n" "$f" "$CHAINS_DIR/_template.json" "$flatfile" "api" || rc=$?
+    bash "$HERE/_bootstrap-chain.sh" "$n" "$f" "$CHAINS_DIR/_template.json" "$flatfile" "api" "$sel" || rc=$?
     rm -f "$flatfile" "$errfile"
     return $rc
 }

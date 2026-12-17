@@ -108,6 +108,15 @@ rc=$?
 check "non-zero exit" "$([ "$rc" -ne 0 ] && echo yes || echo no)" "yes"
 check "file unchanged" "$(hash_of "$CFG")" "$before"
 
+echo "bootstrap: source serves a different selector — must not create the file"
+jq '.chainSelector = "1111"' "$FIXTURE_DIR/1111.json" > "$FIXTURE_DIR/3333.json"
+out="$(run bootstrap mismatch 3333)"
+rc=$?
+check "non-zero exit" "$([ "$rc" -ne 0 ] && echo yes || echo no)" "yes"
+check "reports GUARD FAIL" "$(echo "$out" | grep -c 'GUARD FAIL')" "1"
+check "no file created" "$([ -f "$TMP/config/chains/mismatch.json" ] && echo yes || echo no)" "no"
+rm -f "$TMP/config/chains/mismatch.json"
+
 echo "bootstrap: source fails — must not leave a partial file"
 run bootstrap missing 9999 > /dev/null 2>&1
 rc=$?
@@ -471,6 +480,38 @@ for bad in "1111/../admin" "1111?x=1" "" "123456789012345678901"; do
     check "selector '$bad' refused (non-zero exit)" "$([ "$rc" -ne 0 ] && echo yes || echo no)" "yes"
     check "selector '$bad': curl never called" "$(curl_called)" "no"
 done
+
+echo "api: a 200 body for a different selector is refused"
+BODYBIN="$TMP/bodybin"
+mkdir -p "$BODYBIN"
+cat > "$BODYBIN/curl" <<'SH'
+#!/usr/bin/env bash
+while [ $# -gt 0 ]; do
+    [ "$1" = "-o" ] && out="$2"
+    shift
+done
+cp "$BODY_FILE" "$out"
+printf '200'
+SH
+chmod +x "$BODYBIN/curl"
+body_for() {
+    jq -n --arg sel "$1" '{
+        chain: {name: "one", chainId: "1", chainSelector: $sel, chainFamily: "EVM"},
+        chainConfig: {
+            router: [{address: "0x0000000000000000000000000000000000000001", isActive: true}],
+            rmn: [{address: "0x0000000000000000000000000000000000000002", isActive: true}]
+        }
+    }' > "$TMP/body.json"
+}
+body_for 1111
+out="$(BODY_FILE="$TMP/body.json" PATH="$BODYBIN:$PATH" bash "$SRC" 1111 2>&1)"
+rc=$?
+check "matching selector: exits 0" "$rc" "0"
+body_for 2222
+out="$(BODY_FILE="$TMP/body.json" PATH="$BODYBIN:$PATH" bash "$SRC" 1111 2>&1)"
+rc=$?
+check "mismatched selector: exits 6" "$rc" "6"
+check "mismatched selector: names BAD_BODY" "$(echo "$out" | grep -c 'BAD_BODY.*2222')" "1"
 
 echo "api: the orchestrator refuses an http:// base and writes nothing"
 before="$(hash_of "$CFG")"
