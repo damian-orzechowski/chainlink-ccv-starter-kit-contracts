@@ -667,9 +667,10 @@ contract DriftCheck is Script {
     }
     drift += _reportCodeless("resolver", deployment.resolver);
     drift += _reportCodeless("factory", deployment.factory);
+    drift += _reportCodeless("batchPrecondition", deployment.batchPrecondition);
   }
 
-  /// @dev An unrecorded (zero) resolver or factory is not drift; a recorded one with no code is.
+  /// @dev An unrecorded (zero) resolver, factory or BatchPrecondition is not drift; a recorded one with no code is.
   function _reportCodeless(
     string memory label,
     address recorded

@@ -257,6 +257,32 @@ contract DeploymentRecordTest is Test {
     vm.removeFile(path);
   }
 
+  function test_writeRead_roundTripsBatchPrecondition() public {
+    string memory path = _path("batch-precondition");
+    Types.Deployment memory record = _record();
+    record.batchPrecondition = address(0xBA7C);
+    record.batchPreconditionSalt = SALT;
+    ConfigLib.writeDeploymentByPath(path, record);
+
+    Types.Deployment memory got = ConfigLib.readDeploymentByPath(path);
+
+    assertEq(got.batchPrecondition, address(0xBA7C));
+    assertEq(got.batchPreconditionSalt, SALT);
+    vm.removeFile(path);
+  }
+
+  /// @dev Records written before the block existed: no BatchPrecondition, not malformed.
+  function test_read_recordWithoutBatchPreconditionReadsAsUndeployed() public {
+    string memory path = _path("no-batch-precondition");
+    vm.writeFile(path, _rawRecord("[]"));
+
+    Types.Deployment memory got = ConfigLib.readDeploymentByPath(path);
+
+    assertEq(got.batchPrecondition, address(0));
+    assertEq(got.batchPreconditionSalt, bytes32(0));
+    vm.removeFile(path);
+  }
+
   function test_readDeploymentOrEmpty_missingReturnsAliasOnly() public view {
     Types.Deployment memory d = ConfigLib.readDeploymentOrEmpty("does-not-exist-xyz");
     assertEq(d.aliasName, "does-not-exist-xyz", "alias set");

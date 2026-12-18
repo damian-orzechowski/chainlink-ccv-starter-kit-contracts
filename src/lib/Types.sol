@@ -205,5 +205,9 @@ library Types {
     VerifierDeployment[] verifiers;
     // Price adapters for the BpsFeeCommitteeVerifier, one per token.
     PriceAdapterDeployment[] priceAdapters;
+    // BatchPrecondition (src/safe/BatchPrecondition.sol), CREATE2 via the factory; zero
+    // until deployed. SAFE batches that rewrite a verifier's remote chain config require it.
+    address batchPrecondition;
+    bytes32 batchPreconditionSalt;
   }
 }

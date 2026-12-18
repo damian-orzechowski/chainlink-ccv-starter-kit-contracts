@@ -6,7 +6,7 @@
 .PHONY: help install install-forge build build-dev clean \
         check-forge seed-operator-config \
         test sync-selftest fmt fmt-check lint lint-sh lint-typos \
-        bootstrap-factory deploy-resolver deploy-verifier deploy-bps-verifier deploy-price-adapter verify \
+        bootstrap-factory deploy-resolver deploy-batch-precondition deploy-verifier deploy-bps-verifier deploy-price-adapter verify \
         apply-remote-config pause-lane apply-allowlists apply-signature-configs \
         set-dynamic-config set-finality-config update-storage-locations apply-bps-config remove-price-adapter \
         apply-inbound apply-outbound set-fee-aggregator apply-factory-allowlist \
@@ -166,6 +166,12 @@ deploy-resolver:  ## resolver via CREATE2; must land at the same address on ever
 	@test -n "$(CHAIN)"   || { echo "CHAIN is required, e.g. make deploy-resolver CHAIN=sepolia"; exit 2; }
 	@test -n "$(RPC_URL)" || { echo "RPC_URL is required (that chain's endpoint)";                exit 2; }
 	@FOUNDRY_PROFILE=default OUTPUT_MODE=EOA forge script script/deploy/DeployResolver.s.sol \
+		--sig "run(string)" $(CHAIN) --rpc-url $(RPC_URL) --broadcast $(SIGNER)
+
+deploy-batch-precondition:  ## BatchPrecondition via CREATE2; SAFE batches that rewrite a remote chain config need it | caller=deployer | mode=eoa
+	@test -n "$(CHAIN)"   || { echo "CHAIN is required, e.g. make deploy-batch-precondition CHAIN=sepolia"; exit 2; }
+	@test -n "$(RPC_URL)" || { echo "RPC_URL is required (that chain's endpoint)";                         exit 2; }
+	@FOUNDRY_PROFILE=default forge script script/deploy/DeployBatchPrecondition.s.sol \
 		--sig "run(string)" $(CHAIN) --rpc-url $(RPC_URL) --broadcast $(SIGNER)
 
 deploy-verifier:  ## CommitteeVerifier for TAG; appends to the deployment record | caller=deployer | mode=eoa
