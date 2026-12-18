@@ -15,6 +15,57 @@ import {CommitteeVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/Commit
 import {Ownable2Step} from "@chainlink/contracts/src/v0.8/shared/access/Ownable2Step.sol";
 import {IOwnable} from "@chainlink/contracts/src/v0.8/shared/interfaces/IOwnable.sol";
 
+/// @dev Drive run()'s body in SAFE mode with in-memory config; `safe` is the executor.
+contract TransferOwnershipHarness is TransferOwnership {
+  function runSafe(
+    string calldata outputAlias,
+    address safe,
+    Types.Deployment memory deployment,
+    Types.OperatorConfig memory operator,
+    string calldata target
+  ) external {
+    _initOutput(OutputMode.SAFE, outputAlias, safe);
+    _run(deployment, operator, target);
+  }
+}
+
+contract TransferStorageLocationsAdminHarness is TransferStorageLocationsAdmin {
+  function runSafe(
+    string calldata outputAlias,
+    address safe,
+    Types.Deployment memory deployment,
+    Types.OperatorConfig memory operator,
+    bytes4 versionTag
+  ) external {
+    _initOutput(OutputMode.SAFE, outputAlias, safe);
+    _run(deployment, operator, versionTag);
+  }
+}
+
+contract AcceptOwnershipHarness is AcceptOwnership {
+  function runSafe(
+    string calldata outputAlias,
+    address safe,
+    Types.Deployment memory deployment,
+    string calldata target
+  ) external {
+    _initOutput(OutputMode.SAFE, outputAlias, safe);
+    _run(deployment, target);
+  }
+}
+
+contract CancelOwnershipHarness is CancelOwnership {
+  function runSafe(
+    string calldata outputAlias,
+    address safe,
+    Types.Deployment memory deployment,
+    string calldata target
+  ) external {
+    _initOutput(OutputMode.SAFE, outputAlias, safe);
+    _run(deployment, target);
+  }
+}
+
 /// @title OwnershipTest
 /// @notice Covers the ownership + storage-locations-admin ceremonies
 ///         against the real audited contracts.
@@ -341,6 +392,134 @@ contract OwnershipTest is CommitteeVerifierSetup {
     BaseScript.Call memory call = transferOwner.callFor(address(factory), NEW_OWNER);
     assertEq(call.to, address(factory), "addressed to the factory");
     assertEq(call.data, abi.encodeCall(IOwnable.transferOwnership, (NEW_OWNER)), "calldata");
+  }
+
+  // ===========================================================================
+  //  L-30: no self-transfer batches, one batch name per contract
+  // ===========================================================================
+
+  function _rolesFor(
+    address owner,
+    address storageLocationsAdmin
+  ) internal pure returns (Types.OperatorConfig memory operator) {
+    operator.verifiers = new Types.VerifierConfig[](1);
+    operator.verifiers[0].versionTag = VERSION_TAG;
+    operator.verifiers[0].roles.owner = owner;
+    operator.verifiers[0].roles.storageLocationsAdmin = storageLocationsAdmin;
+  }
+
+  function _batchPath(
+    string memory outputAlias,
+    string memory name
+  ) internal pure returns (string memory) {
+    return string.concat("out/safe/", outputAlias, "/", name, ".json");
+  }
+
+  /// @dev transferOwnership(currentOwner) reverts CannotTransferToSelf, so a batch for it
+  ///      is dead on arrival. The run must skip, and clear the stale batch an earlier run
+  ///      left. The executor here is NOT the owner: the skip comes before that preflight.
+  function test_transferOwnership_run_skipsWhenConfiguredOwnerAlreadyOwns() public {
+    string memory outputAlias = "test/transfer-owner-noop";
+    string memory path = _plantStaleBatch(outputAlias, "transfer-owner-verifier-0x00010001");
+
+    new TransferOwnershipHarness()
+      .runSafe(
+        outputAlias,
+        address(0x5AFE),
+        _fixtureDeployment("x"),
+        _rolesFor(address(this), address(this)),
+        "verifier:0x00010001"
+      );
+
+    assertFalse(vm.exists(path), "no batch: nothing to propose, and the stale one is removed");
+  }
+
+  function test_transferOwnership_run_stagesWhenOwnerDiffers() public {
+    string memory outputAlias = "test/transfer-owner-stages";
+    new TransferOwnershipHarness()
+      .runSafe(
+        outputAlias, address(this), _fixtureDeployment("x"), _rolesFor(NEW_OWNER, address(this)), "verifier:0x00010001"
+      );
+
+    string memory path = _batchPath(outputAlias, "transfer-owner-verifier-0x00010001");
+    assertTrue(vm.exists(path), "batch written");
+    string memory json = vm.readFile(path);
+    assertEq(vm.parseJsonAddress(json, ".transactions[0].to"), address(verifier));
+    vm.removeFile(path);
+  }
+
+  /// @dev Every spelling of the same tag writes, and clears, the same file.
+  function test_transferOwnership_run_batchNameIsCanonical() public {
+    string memory outputAlias = "test/transfer-owner-canonical";
+    string memory path = _plantStaleBatch(outputAlias, "transfer-owner-verifier-0x00010001");
+
+    // A 0x-less spelling, on a no-op run: it must clear the canonical file.
+    new TransferOwnershipHarness()
+      .runSafe(
+        outputAlias,
+        address(0x5AFE),
+        _fixtureDeployment("x"),
+        _rolesFor(address(this), address(this)),
+        "verifier:00010001"
+      );
+
+    assertFalse(vm.exists(path), "the canonical batch was cleared by a differently spelled target");
+    assertFalse(vm.exists(_batchPath(outputAlias, "transfer-owner-verifier-00010001")), "no second spelling written");
+  }
+
+  /// @dev Accept and cancel name their batch from the same canonical spelling, so a
+  ///      re-run with another spelling overwrites the first file instead of adding one.
+  function test_acceptOwnership_run_batchNameIsCanonical() public {
+    string memory outputAlias = "test/accept-owner-canonical";
+    new AcceptOwnershipHarness().runSafe(outputAlias, NEW_OWNER, _fixtureDeployment("x"), "verifier:0x00010001");
+    new AcceptOwnershipHarness().runSafe(outputAlias, NEW_OWNER, _fixtureDeployment("x"), "verifier:00010001");
+
+    string memory path = _batchPath(outputAlias, "accept-owner-verifier-0x00010001");
+    assertTrue(vm.exists(path), "batch written under the canonical name");
+    assertEq(vm.parseJsonAddress(vm.readFile(path), ".transactions[0].to"), address(verifier));
+    assertFalse(vm.exists(_batchPath(outputAlias, "accept-owner-verifier-00010001")), "no 0x-less file");
+    vm.removeFile(path);
+  }
+
+  function test_cancelOwnership_run_batchNameIsCanonical() public {
+    string memory outputAlias = "test/cancel-owner-canonical";
+    new CancelOwnershipHarness().runSafe(outputAlias, address(this), _fixtureDeployment("x"), "verifier:00010001");
+
+    string memory path = _batchPath(outputAlias, "cancel-owner-verifier-0x00010001");
+    assertTrue(vm.exists(path), "batch written under the canonical name");
+    assertFalse(vm.exists(_batchPath(outputAlias, "cancel-owner-verifier-00010001")), "no 0x-less file");
+    vm.removeFile(path);
+  }
+
+  function test_canonicalTarget_oneSpellingPerContract() public pure {
+    assertEq(ConfigLib.canonicalTarget("verifier:0x0001000A"), "verifier:0x0001000a", "uppercase hex");
+    assertEq(ConfigLib.canonicalTarget("verifier:0x0001000a"), "verifier:0x0001000a", "already canonical");
+    assertEq(ConfigLib.canonicalTarget("verifier:0001000a"), "verifier:0x0001000a", "no 0x");
+    assertEq(ConfigLib.canonicalTarget("resolver"), "resolver");
+    assertEq(ConfigLib.canonicalTarget("factory"), "factory");
+  }
+
+  function test_transferStorageLocationsAdmin_run_skipsWhenConfiguredAdminAlreadyHoldsIt() public {
+    assertEq(verifier.getStorageLocationsAdmin(), address(this), "fixture: this test is the admin");
+    string memory outputAlias = "test/transfer-sla-noop";
+    string memory path = _plantStaleBatch(outputAlias, "transfer-storage-locations-admin-0x00010001");
+
+    new TransferStorageLocationsAdminHarness()
+      .runSafe(
+        outputAlias, address(0x5AFE), _fixtureDeployment("x"), _rolesFor(address(this), address(this)), VERSION_TAG
+      );
+
+    assertFalse(vm.exists(path), "no batch: nothing to propose, and the stale one is removed");
+  }
+
+  function test_transferStorageLocationsAdmin_run_stagesWhenAdminDiffers() public {
+    string memory outputAlias = "test/transfer-sla-stages";
+    new TransferStorageLocationsAdminHarness()
+      .runSafe(outputAlias, address(this), _fixtureDeployment("x"), _rolesFor(address(this), NEW_ADMIN), VERSION_TAG);
+
+    string memory path = _batchPath(outputAlias, "transfer-storage-locations-admin-0x00010001");
+    assertTrue(vm.exists(path), "batch written");
+    vm.removeFile(path);
   }
 
   // ===========================================================================

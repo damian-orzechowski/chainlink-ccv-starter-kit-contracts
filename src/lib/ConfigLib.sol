@@ -776,6 +776,19 @@ library ConfigLib {
     revert(_unknownTarget(target));
   }
 
+  /// @notice The one spelling of a target: `verifier:` plus the lowercase 0x-prefixed tag,
+  ///         `resolver` or `factory`. Every spelling `targetAddress` accepts for the same
+  ///         contract (`0x0001000A`, `0x0001000a`, `0001000a`) maps to the same string, so
+  ///         batch file names built from it replace or clear each other.
+  function canonicalTarget(
+    string memory target
+  ) internal pure returns (string memory) {
+    if (_stringsEqual(target, "verifier")) revert(BARE_VERIFIER_TARGET_ERROR);
+    if (_hasPrefix(target, "verifier:")) return string.concat("verifier:", tagToString(_tagSuffix(target)));
+    if (_stringsEqual(target, "resolver") || _stringsEqual(target, "factory")) return target;
+    revert(_unknownTarget(target));
+  }
+
   function _unknownTarget(
     string memory target
   ) private pure returns (string memory) {

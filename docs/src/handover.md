@@ -30,6 +30,17 @@ Targets: `verifier:<versionTag>`, `resolver`, or `factory`. When a chain runs se
 verifiers, the tag form selects which one — `verifier` alone is ambiguous and the script
 reverts.
 
+The tag may be spelled in any case, with or without `0x`; the batch file name always uses
+the lowercase `0x` form, so re-running with another spelling replaces or clears the same
+file rather than leaving a second one beside it.
+
+When the configured holder already holds the role, `transfer-owner` and
+`transfer-sla` stage nothing (the contracts revert `CannotTransferToSelf`
+on a transfer to the current holder) and remove any earlier batch for that target. Re-running
+after a completed handover is therefore safe. The skip does not look at a pending transfer:
+if an earlier proposal to another address is still pending, clear it with `cancel-owner`
+(or `cancel-sla`).
+
 The accept leg is never generated on the incoming holder's behalf. Whoever is receiving
 the role runs the script themselves in whichever mode fits their wallet — a Safe generates
 a batch and imports it; an EOA runs the same script in EOA mode with `--broadcast`. They can equally just call `acceptOwnership()` from their own tooling, since
