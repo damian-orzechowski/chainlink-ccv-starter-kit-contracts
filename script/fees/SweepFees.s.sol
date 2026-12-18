@@ -318,11 +318,11 @@ contract SweepFees is BaseScript {
   }
 
   /// @dev `why` is empty when the aggregator was read, else why it could not be.
-  ///      Guarded on `code.length` before the call: a staticcall to a codeless address
-  ///      succeeds with empty returndata and the ABI-decode failure is NOT catchable by
-  ///      try/catch, so the guard - not the catch - is what makes this safe. A deployed
-  ///      contract whose getter still reverts is the wrong contract, not an unset
-  ///      aggregator, so it is reported rather than read as zero.
+  ///      Read with a plain staticcall and checked by hand, not with try/catch: a call to
+  ///      a codeless address, or to a contract whose fallback returns nothing or too little,
+  ///      "succeeds", and decoding its result then reverts in this frame, where try/catch
+  ///      cannot catch it. A deployed contract that does not answer is the wrong contract,
+  ///      not an unset aggregator, so it is reported rather than read as zero.
   function _aggregatorOf(
     address target,
     bool isResolver
@@ -330,19 +330,34 @@ contract SweepFees is BaseScript {
     if (target.code.length == 0) {
       return (aggregator, string.concat("no code at ", vm.toString(target), " - stale or wrong-chain record"));
     }
+    bool ok;
     if (isResolver) {
-      try VersionedVerifierResolver(target).getFeeAggregator() returns (address agg) {
-        aggregator = agg;
-      } catch {
-        why = "getFeeAggregator() reverted - not a VersionedVerifierResolver at this address?";
-      }
+      // getFeeAggregator() returns one address: one word.
+      (ok, aggregator) = _readAddress(target, abi.encodeCall(VersionedVerifierResolver.getFeeAggregator, ()), 32);
+      if (!ok) why = "getFeeAggregator() did not answer - not a VersionedVerifierResolver at this address?";
       return (aggregator, why);
     }
-    try CommitteeVerifier(target).getDynamicConfig() returns (CommitteeVerifier.DynamicConfig memory dynamicConfig) {
-      aggregator = dynamicConfig.feeAggregator;
-    } catch {
-      why = "getDynamicConfig() reverted - not a CommitteeVerifier at this address?";
-    }
+    // getDynamicConfig() returns (feeAggregator, allowlistAdmin): two words, aggregator first.
+    (ok, aggregator) = _readAddress(target, abi.encodeCall(CommitteeVerifier.getDynamicConfig, ()), 64);
+    if (!ok) why = "getDynamicConfig() did not answer - not a CommitteeVerifier at this address?";
+  }
+
+  /// @dev Staticcalls `target` with `data`. `ok` only when the call succeeded, returned
+  ///      exactly `size` bytes, and its first word is a clean address, which is returned.
+  function _readAddress(
+    address target,
+    bytes memory data,
+    uint256 size
+  ) private view returns (bool ok, address value) {
+    (bool success, bytes memory ret) = target.staticcall(data);
+    if (!success || ret.length != size) return (ok, value);
+    // takes the first word on purpose: `ret` was checked to hold exactly `size` >= 32 bytes
+    // forge-lint: disable-next-line(unsafe-typecast)
+    uint256 word = uint256(bytes32(ret));
+    ok = word >> 160 == 0;
+    // casting to 'uint160' is safe because the upper 96 bits were checked to be zero
+    // forge-lint: disable-next-line(unsafe-typecast)
+    if (ok) value = address(uint160(word));
   }
 
   /// @notice The configured fee tokens `target` can be swept of: those it holds, or all
@@ -403,7 +418,8 @@ contract SweepFees is BaseScript {
   }
 
   /// @dev The tokens `target` holds (or all, when !skipZeroBalances). A token whose
-  ///      balanceOf reverts is not an ERC20: skipped with a WARN.
+  ///      balanceOf reverts or does not return exactly one word is not an ERC20: skipped
+  ///      with a WARN. Read with a plain staticcall for the reason given at `_aggregatorOf`.
   function _heldTokens(
     string memory label,
     address target,
@@ -413,13 +429,17 @@ contract SweepFees is BaseScript {
     address[] memory buf = new address[](tokens.length);
     uint256 n = 0;
     for (uint256 i = 0; i < tokens.length; ++i) {
-      try IERC20(tokens[i]).balanceOf(target) returns (uint256 bal) {
-        if (!skipZeroBalances || bal > 0) buf[n++] = tokens[i];
-      } catch {
+      (bool ok, bytes memory ret) = tokens[i].staticcall(abi.encodeCall(IERC20.balanceOf, (target)));
+      if (!ok || ret.length != 32) {
         problems += _warnSkip(
-          string.concat("fee token ", vm.toString(tokens[i]), " for ", label), "balanceOf reverted - not an ERC20?"
+          string.concat("fee token ", vm.toString(tokens[i]), " for ", label),
+          "balanceOf did not return one word - not an ERC20?"
         );
+        continue;
       }
+      // `ret` was checked to be exactly one word: the balance
+      // forge-lint: disable-next-line(unsafe-typecast)
+      if (!skipZeroBalances || uint256(bytes32(ret)) > 0) buf[n++] = tokens[i];
     }
     held = _truncate(buf, n);
   }

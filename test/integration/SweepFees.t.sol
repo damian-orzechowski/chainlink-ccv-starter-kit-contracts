@@ -34,6 +34,21 @@ contract SweepFeesHarness is SweepFees {
   }
 }
 
+/// @dev Code with a catch-all fallback that returns nothing: every call to it "succeeds".
+contract SilentFallback {
+  fallback() external {}
+}
+
+/// @dev Code with a catch-all fallback that returns 16 bytes: too short for any word.
+contract ShortFallback {
+  fallback() external {
+    assembly {
+      mstore(0, 1)
+      return(0, 16)
+    }
+  }
+}
+
 /// @notice Exercises buildSweepBatch - the composed config-in, batch-out seam run()
 ///         drives - and its parts, against the real audited contracts.
 contract SweepFeesTest is FeeScriptsSetup {
@@ -328,6 +343,47 @@ contract SweepFeesTest is FeeScriptsSetup {
     assertEq(keccak256(calls[1].data), keccak256(script.buildWithdrawCall(address(resolver), onlyA).data));
   }
 
+  /// @dev A fallback that answers every call with nothing or too little would make a
+  ///      typed call's result undecodable, a revert try/catch cannot catch. Such a token is
+  ///      skipped like any other non-ERC20 and the healthy token is still swept.
+  function test_batch_tokenWithAFallbackDoesNotAbortTheRun() public {
+    address[] memory tokens = new address[](3);
+    tokens[0] = address(tokenA);
+    tokens[1] = address(new SilentFallback());
+    tokens[2] = address(new ShortFallback());
+
+    (BaseScript.Call[] memory calls, uint256 problems) =
+      script.buildSweepBatch(_deployment(), _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), tokens, true, _all());
+    assertEq(problems, 4, "both tokens, once per contract");
+    address[] memory onlyA = new address[](1);
+    onlyA[0] = address(tokenA);
+    assertEq(calls.length, 2);
+    assertEq(keccak256(calls[0].data), keccak256(script.buildWithdrawCall(address(verifier), onlyA).data));
+    assertEq(keccak256(calls[1].data), keccak256(script.buildWithdrawCall(address(resolver), onlyA).data));
+  }
+
+  function test_batch_fallbackAtVerifierDoesNotBlockResolver() public {
+    Types.Deployment memory deployment = _deployment();
+    deployment.verifiers[0].addr = address(new SilentFallback());
+
+    (BaseScript.Call[] memory calls, uint256 problems) =
+      script.buildSweepBatch(deployment, _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), _bothTokens(), true, _all());
+    assertEq(problems, 1);
+    assertEq(calls.length, 1);
+    assertEq(calls[0].to, address(resolver));
+  }
+
+  function test_batch_fallbackAtResolverDoesNotBlockVerifier() public {
+    Types.Deployment memory deployment = _deployment();
+    deployment.resolver = address(new ShortFallback());
+
+    (BaseScript.Call[] memory calls, uint256 problems) =
+      script.buildSweepBatch(deployment, _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), _bothTokens(), true, _all());
+    assertEq(problems, 1);
+    assertEq(calls.length, 1);
+    assertEq(calls[0].to, address(verifier));
+  }
+
   /// @dev A resolver-only deployment (no verifier recorded) still sweeps the resolver.
   function test_batch_noVerifierRecordedStillSweepsResolver() public view {
     Types.Deployment memory deployment = _deployment();
@@ -444,7 +500,9 @@ contract SweepFeesTest is FeeScriptsSetup {
   /// @dev A deployed contract whose getter reverts is the wrong contract at the
   ///      recorded address, not an unset aggregator.
   function test_readAggregators_revertsOnWrongContract() public {
-    vm.expectRevert(bytes("SweepFees: verifier getDynamicConfig() reverted - not a CommitteeVerifier at this address?"));
+    vm.expectRevert(
+      bytes("SweepFees: verifier getDynamicConfig() did not answer - not a CommitteeVerifier at this address?")
+    );
     // the expected revert is the assertion; the return never materialises
     // forge-lint: disable-next-line(unused-return)
     script.readAggregators(address(tokenA), address(resolver));
