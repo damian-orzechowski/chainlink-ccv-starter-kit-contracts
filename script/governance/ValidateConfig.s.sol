@@ -89,6 +89,133 @@ contract ConfigLoader {
   ) external view returns (Types.Deployment memory) {
     return ConfigLib.readDeploymentByPath(path);
   }
+
+  /// @notice What a lane endpoint is compared against: the chain file's selector, and
+  ///         whether the operator file declares the tag and with what committee threshold.
+  /// @dev Through the seam because either file may be malformed (reported by its own
+  ///      layer); the caller catches the revert instead of aborting the run.
+  function laneEndpoint(
+    string calldata aliasName,
+    bytes4 versionTag
+  ) external view returns (uint64 chainSelector, bool hasTag, uint8 threshold) {
+    chainSelector = ConfigLib.readChainOrEmpty(aliasName).chainSelector;
+    Types.OperatorConfig memory operator = ConfigLib.readOperatorOrEmpty(aliasName);
+    hasTag = ConfigLib.hasVerifierConfigTag(operator, versionTag);
+    if (hasTag) threshold = ConfigLib.verifierConfigByTag(operator, versionTag).signatureConfig.threshold;
+  }
+
+  /// @notice The operator file's rule findings (see `operatorRuleFindings`).
+  function loadOperatorRules(
+    string calldata path,
+    bool allowWeakCommittee
+  ) external view returns (string memory) {
+    return operatorRuleFindings(ConfigLib.readOperatorByPath(path), ConfigLib.readVersionTags(), allowWeakCommittee);
+  }
+
+  /// @notice Comma-separated problems in one lane's own fields, or "": each would revert
+  ///         on chain or leave the lane file meaning something other than it says.
+  function laneFieldFindings(
+    Types.LaneConfig memory lane
+  ) public pure returns (string memory list) {
+    // BaseVerifier reverts DestGasCannotBeZero on apply-remote-config, even while paused.
+    if (lane.remote.gasForVerification == 0) {
+      list =
+        _append(list, "remoteChainConfig.gasForVerification is 0 - apply-remote-config reverts DestGasCannotBeZero");
+    }
+    address[] memory senders = lane.allowlist.allowedSenders;
+    // Adding senders with the allowlist off reverts InvalidAllowListRequest.
+    if (senders.length != 0 && !lane.allowlist.allowlistEnabled) {
+      list =
+        _append(list, "allowlist.allowedSenders is non-empty but allowlistEnabled is false - apply-allowlists reverts");
+    }
+    for (uint256 i = 0; i < senders.length; ++i) {
+      if (senders[i] == address(0)) list = _append(list, "allowlist.allowedSenders has the zero address");
+      for (uint256 j = i + 1; j < senders.length; ++j) {
+        if (senders[i] == senders[j]) {
+          list = _append(
+            list, string.concat("allowlist.allowedSenders lists ", ConfigLib.addressToString(senders[i]), " twice")
+          );
+        }
+      }
+    }
+  }
+
+  /// @notice Comma-separated problems with an operator file's verifier entries, or "":
+  ///         a tag outside the config/operator.json catalog, and a committee that breaks
+  ///         the contract's hard rules or ApplySignatureConfigs' policy (threshold above
+  ///         2/3 and below N; waived, like there, by ALLOW_WEAK_COMMITTEE). An entry with
+  ///         no committee at all (threshold 0, no signers) is a destination-only entry:
+  ///         the lane check fails it where it is a lane's source.
+  function operatorRuleFindings(
+    Types.OperatorConfig memory operator,
+    bytes4[] memory catalog,
+    bool allowWeakCommittee
+  ) public pure returns (string memory list) {
+    for (uint256 i = 0; i < operator.verifiers.length; ++i) {
+      string memory tag = ConfigLib.tagToString(operator.verifiers[i].versionTag);
+      bool known = false;
+      for (uint256 j = 0; j < catalog.length && !known; ++j) {
+        known = catalog[j] == operator.verifiers[i].versionTag;
+      }
+      if (!known) {
+        list = _append(list, string.concat("verifiers[", tag, "] is not catalogued in config/operator.json"));
+      }
+      string memory problem = committeeFinding(operator.verifiers[i].signatureConfig, allowWeakCommittee);
+      if (bytes(problem).length != 0) {
+        list = _append(list, string.concat("verifiers[", tag, "].signatureConfig ", problem));
+      }
+    }
+  }
+
+  /// @notice The first rule a committee breaks, or "". Mirrors ApplySignatureConfigs.
+  function committeeFinding(
+    Types.SignatureConfig memory committee,
+    bool allowWeakCommittee
+  ) public pure returns (string memory) {
+    uint256 n = committee.signers.length;
+    uint256 threshold = committee.threshold;
+    if (threshold == 0 && n == 0) return ""; // no committee declared
+    if (n == 0) return "has a threshold but no signers";
+    if (threshold == 0 || threshold > n) return "threshold must be in [1, signers.length]";
+    for (uint256 i = 0; i < n; ++i) {
+      if (committee.signers[i] == address(0)) return "has a zero-address signer";
+      for (uint256 j = i + 1; j < n; ++j) {
+        if (committee.signers[i] == committee.signers[j]) {
+          return string.concat("lists signer ", ConfigLib.addressToString(committee.signers[i]), " twice");
+        }
+      }
+    }
+    if (allowWeakCommittee) return "";
+    if (n == 1) return "is 1-of-1 (set ALLOW_WEAK_COMMITTEE=true for test committees)";
+    if (threshold == n) return "is N-of-N: no redundancy (set ALLOW_WEAK_COMMITTEE=true for test committees)";
+    if (threshold * 3 <= n * 2) {
+      return "threshold does not exceed 2/3 of the signers (set ALLOW_WEAK_COMMITTEE=true for test committees)";
+    }
+    return "";
+  }
+
+  /// @notice Comma-separated verifiers whose recorded rmn differs from the chain file's, or "".
+  /// @dev rmn is immutable on a verifier: a record that disagrees means the verifier was
+  ///      built against another RMN, or the chain file was re-synced since.
+  function rmnFindings(
+    Types.Deployment memory deployment,
+    address chainRmn
+  ) public pure returns (string memory list) {
+    for (uint256 i = 0; i < deployment.verifiers.length; ++i) {
+      if (deployment.verifiers[i].rmn == chainRmn) continue;
+      list = _append(
+        list,
+        string.concat(
+          "verifier ",
+          ConfigLib.tagToString(deployment.verifiers[i].versionTag),
+          " recorded rmn ",
+          ConfigLib.addressToString(deployment.verifiers[i].rmn),
+          " but config/chains has ",
+          ConfigLib.addressToString(chainRmn)
+        )
+      );
+    }
+  }
 }
 
 /// @dev The bps-only keys, through their own seam so the stock path above is unchanged.
@@ -168,6 +295,7 @@ contract ValidateConfig is Script {
     _checkOperator();
     _checkLanes();
     _checkDeployments();
+    _checkInvariants();
 
     console2.log("[ValidateConfig] files checked:", s_checked);
     if (s_failures > 0) {
@@ -275,6 +403,8 @@ contract ValidateConfig is Script {
         _checkLaneBps(rel, paths[i]);
         _checkLaneEndpoint(rel, lane, lane.source.aliasName, lane.source.chainSelector, "source");
         _checkLaneEndpoint(rel, lane, lane.dest.aliasName, lane.dest.chainSelector, "dest");
+        string memory fieldFindings = s_loader.laneFieldFindings(lane);
+        if (bytes(fieldFindings).length != 0) _fail(rel, fieldFindings);
         parsed[parsedCount++] = lane;
       } catch Error(string memory reason) {
         _fail(rel, reason);
@@ -371,15 +501,35 @@ contract ValidateConfig is Script {
       );
       return;
     }
-    Types.ChainConfig memory chainConfig = ConfigLib.readChainOrEmpty(aliasName);
-    if (chainConfig.chainSelector != laneSelector) {
+    // Through the seam: a malformed chain or operator file is reported by its own layer,
+    // and must not abort the run here before the remaining lanes and deployments.
+    // zeroed explicitly: the catch returns before any of them is read
+    uint64 selector = 0;
+    bool hasTag = false;
+    uint8 threshold = 0;
+    try s_loader.laneEndpoint(aliasName, lane.versionTag) returns (uint64 sel, bool has, uint8 minSigs) {
+      (selector, hasTag, threshold) = (sel, has, minSigs);
+    } catch {
+      _fail(
+        lanePath,
+        string.concat(
+          side,
+          " endpoint not checked - config/chains/",
+          aliasName,
+          ".json or config/operator/chains/",
+          aliasName,
+          ".json does not parse (see its own line)"
+        )
+      );
+      return;
+    }
+    if (selector != laneSelector) {
       _fail(
         lanePath,
         string.concat(side, " selector does not match ", chainPath, " - the chain file is API-synced; fix the lane")
       );
     }
-    Types.OperatorConfig memory operator = ConfigLib.readOperatorOrEmpty(aliasName);
-    if (!ConfigLib.hasVerifierConfigTag(operator, lane.versionTag)) {
+    if (!hasTag) {
       _fail(
         lanePath,
         string.concat(
@@ -391,10 +541,7 @@ contract ValidateConfig is Script {
         )
       );
     }
-    if (
-      _eq(side, "source") && ConfigLib.hasVerifierConfigTag(operator, lane.versionTag)
-        && ConfigLib.verifierConfigByTag(operator, lane.versionTag).signatureConfig.threshold == 0
-    ) {
+    if (_eq(side, "source") && hasTag && threshold == 0) {
       _fail(
         lanePath,
         string.concat(
@@ -459,6 +606,143 @@ contract ValidateConfig is Script {
       } catch {
         _fail(rel, "malformed");
       }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  //  cross-file invariants the contracts or later scripts enforce
+  // ---------------------------------------------------------------------------
+
+  /// @dev Files that do not parse were reported by their own layer and are skipped here.
+  function _checkInvariants() private {
+    bool allowWeakCommittee = vm.envOr("ALLOW_WEAK_COMMITTEE", false);
+
+    // ---- operator files: catalogued tags, committee rules ----
+    string[] memory operatorPaths = _realJsonFiles(OPERATOR_DIR);
+    for (uint256 i = 0; i < operatorPaths.length; ++i) {
+      string memory rel = string.concat(OPERATOR_DIR, _basename(operatorPaths[i]), ".json");
+      try s_loader.loadOperatorRules(operatorPaths[i], allowWeakCommittee) returns (string memory findings) {
+        if (bytes(findings).length != 0) _fail(rel, findings);
+      } catch {}
+    }
+
+    // ---- chain files: no two share a chainId or selector ----
+    string[] memory chainPaths = _realJsonFiles(CHAINS_DIR);
+    Types.ChainConfig[] memory chains = new Types.ChainConfig[](chainPaths.length);
+    uint256 n = 0;
+    for (uint256 i = 0; i < chainPaths.length; ++i) {
+      try s_loader.loadChain(chainPaths[i]) returns (Types.ChainConfig memory chainConfig) {
+        chains[n++] = chainConfig;
+      } catch {}
+    }
+    _checkChainIdentities(_trimChains(chains, n));
+
+    // ---- deployment records: resolver parity, rmn vs chain file ----
+    string[] memory deploymentPaths = _realJsonFiles(DEPLOYMENTS_DIR);
+    Types.Deployment[] memory deployments = new Types.Deployment[](deploymentPaths.length);
+    n = 0;
+    for (uint256 i = 0; i < deploymentPaths.length; ++i) {
+      try s_loader.loadDeployment(deploymentPaths[i]) returns (Types.Deployment memory deployment) {
+        deployments[n++] = deployment;
+        _checkRecordedRmn(deployment);
+      } catch {}
+    }
+    Types.Deployment[] memory parsed = new Types.Deployment[](n);
+    for (uint256 i = 0; i < n; ++i) {
+      parsed[i] = deployments[i];
+    }
+    _checkResolverParity(parsed);
+  }
+
+  /// @notice The chain-identity check alone, on chains the caller supplies.
+  /// @dev Reverts `ValidationFailed` like `run()` when any chain fails.
+  function checkChainIdentities(
+    Types.ChainConfig[] memory chains
+  ) external {
+    _checkChainIdentities(chains);
+    if (s_failures > 0) revert ValidationFailed(s_failures);
+  }
+
+  /// @dev Two files naming one chain split its config: scripts pick one by alias and the
+  ///      other silently stops describing anything.
+  function _checkChainIdentities(
+    Types.ChainConfig[] memory chains
+  ) private {
+    for (uint256 i = 0; i < chains.length; ++i) {
+      for (uint256 j = i + 1; j < chains.length; ++j) {
+        string memory rel = string.concat(CHAINS_DIR, chains[j].aliasName, ".json");
+        string memory other = string.concat(CHAINS_DIR, chains[i].aliasName, ".json");
+        if (chains[i].chainId == chains[j].chainId) {
+          _fail(rel, string.concat("chainId ", vm.toString(chains[j].chainId), " is also declared by ", other));
+        }
+        if (chains[i].chainSelector == chains[j].chainSelector) {
+          _fail(
+            rel, string.concat("chainSelector ", vm.toString(chains[j].chainSelector), " is also declared by ", other)
+          );
+        }
+      }
+    }
+  }
+
+  /// @notice The resolver-parity check alone, on records the caller supplies.
+  /// @dev Reverts `ValidationFailed` like `run()` when any record fails.
+  function checkResolverParity(
+    Types.Deployment[] memory deployments
+  ) external {
+    _checkResolverParity(deployments);
+    if (s_failures > 0) revert ValidationFailed(s_failures);
+  }
+
+  /// @dev The resolver is the fleet's one cross-chain address: every chain that records
+  ///      one must record the same. Compared against the first record that has one.
+  function _checkResolverParity(
+    Types.Deployment[] memory deployments
+  ) private {
+    uint256 first = deployments.length;
+    for (uint256 i = 0; i < deployments.length; ++i) {
+      if (deployments[i].resolver == address(0)) continue;
+      if (first == deployments.length) {
+        first = i;
+        continue;
+      }
+      if (deployments[i].resolver == deployments[first].resolver) continue;
+      _fail(
+        string.concat(DEPLOYMENTS_DIR, deployments[i].aliasName, ".json"),
+        string.concat(
+          "resolver ",
+          vm.toString(deployments[i].resolver),
+          " differs from ",
+          vm.toString(deployments[first].resolver),
+          " in ",
+          DEPLOYMENTS_DIR,
+          deployments[first].aliasName,
+          ".json - the resolver must be at one address on every chain"
+        )
+      );
+    }
+  }
+
+  function _checkRecordedRmn(
+    Types.Deployment memory deployment
+  ) private {
+    if (deployment.verifiers.length == 0) return;
+    string memory chainFile = string.concat(CHAINS_DIR, deployment.aliasName, ".json");
+    if (!vm.exists(chainFile)) return; // reported by the lane / chain layers
+    try s_loader.loadChain(chainFile) returns (Types.ChainConfig memory chainConfig) {
+      string memory findings = s_loader.rmnFindings(deployment, chainConfig.rmn);
+      if (bytes(findings).length != 0) {
+        _fail(string.concat(DEPLOYMENTS_DIR, deployment.aliasName, ".json"), findings);
+      }
+    } catch {}
+  }
+
+  function _trimChains(
+    Types.ChainConfig[] memory buf,
+    uint256 n
+  ) private pure returns (Types.ChainConfig[] memory out) {
+    out = new Types.ChainConfig[](n);
+    for (uint256 i = 0; i < n; ++i) {
+      out[i] = buf[i];
     }
   }
 
