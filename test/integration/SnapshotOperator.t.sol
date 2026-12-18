@@ -139,6 +139,75 @@ contract SnapshotOperatorTest is CommitteeVerifierSetup {
     assertEq(reloaded.verifiers[0].signatureConfig.signers[3], address(0xA3), "committee member");
   }
 
+  /// @dev Storage locations come from chain, where any byte can appear. Every control
+  ///      character must be escaped, or the snapshot is written as invalid JSON that
+  ///      no loader accepts (L-21).
+  function test_writeSnapshot_escapesControlCharacters() public {
+    bytes memory allControl = new bytes(32);
+    for (uint256 i = 0; i < 32; ++i) {
+      // casting to 'uint8' is safe because i < 32
+      // forge-lint: disable-next-line(unsafe-typecast)
+      allControl[i] = bytes1(uint8(i));
+    }
+    string[] memory locations = new string[](5);
+    locations[0] = "https://aggregator.example/ccv\t";
+    locations[1] = "line one\nline two\r\n";
+    locations[2] = "quote \" and backslash \\ stay escaped";
+    locations[3] = string(allControl);
+    // 2-, 3- and 4-byte sequences, up to the last code point (U+10FFFF), pass through as-is.
+    locations[4] = string.concat(unicode"non-ASCII passes through: é ✓ 😀 ", string(_bytes(hex"f48fbfbf")));
+
+    Types.OperatorConfig memory snapped = script.snapshot(_deployment());
+    snapped.verifiers[0].storageLocations = locations;
+    string memory path = script.writeSnapshot(string.concat(ALIAS, "-control-chars"), snapped);
+
+    string[] memory reloaded = ConfigLib.readOperatorByPath(path).verifiers[0].storageLocations;
+    assertEq(reloaded.length, locations.length, "location count");
+    for (uint256 i = 0; i < locations.length; ++i) {
+      assertEq(reloaded[i], locations[i], "location round-trips byte for byte");
+    }
+  }
+
+  /// @dev Invalid UTF-8 has no faithful JSON form (Foundry would write U+FFFD in its
+  ///      place), so the write refuses it and names the value.
+  function test_writeSnapshot_rejectsInvalidUtf8() public {
+    bytes[7] memory invalid = [
+      _bytes(hex"ff"), // never valid
+      _bytes(hex"80"), // stray continuation byte
+      _bytes(hex"e282"), // truncated 3-byte sequence
+      _bytes(hex"c0af"), // overlong '/'
+      _bytes(hex"eda080"), // UTF-16 surrogate U+D800
+      _bytes(hex"f4908080"), // above U+10FFFF
+      _bytes(hex"68747470733a2f2f61ff62") // "https://a" 0xff "b"
+    ];
+    Types.OperatorConfig memory snapped = script.snapshot(_deployment());
+    string memory label =
+      string.concat("verifier ", ConfigLib.tagToString(snapped.verifiers[0].versionTag), " storageLocations[1]");
+    for (uint256 i = 0; i < invalid.length; ++i) {
+      string[] memory locations = new string[](2);
+      locations[0] = STORAGE_LOCATION;
+      locations[1] = string(invalid[i]);
+      snapped.verifiers[0].storageLocations = locations;
+      vm.expectRevert(
+        bytes(
+          string.concat(
+            "SnapshotOperator: ", label, " is not valid UTF-8 - JSON cannot hold it byte for byte; inspect it on chain"
+          )
+        )
+      );
+      // the expected revert is the assertion; the return never materialises
+      // forge-lint: disable-next-line(unused-return)
+      script.writeSnapshot(string.concat(ALIAS, "-invalid-utf8"), snapped);
+    }
+  }
+
+  /// @dev Copies a bytes literal to memory: invalid UTF-8 cannot be written as a string literal.
+  function _bytes(
+    bytes memory raw
+  ) private pure returns (bytes memory) {
+    return raw;
+  }
+
   /// @dev A populated finality block must survive the write: the loader rejects a literal
   ///      zero depth, so the writer must omit absent fields rather than write zeros.
   function test_writeSnapshot_roundTripsAllowedFinality() public {
