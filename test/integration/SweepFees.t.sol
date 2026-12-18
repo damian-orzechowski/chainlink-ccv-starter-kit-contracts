@@ -344,7 +344,10 @@ contract SweepFeesTest is FeeScriptsSetup {
   //  SWEEP_TARGET / SWEEP_TOKENS
   // ---------------------------------------------------------------------------
 
-  function _all() internal pure returns (SweepFees.Scope memory scope) {}
+  /// @dev Every contract and every configured token: the zero Scope.
+  function _all() internal pure returns (SweepFees.Scope memory scope) {
+    return scope;
+  }
 
   function test_scope_resolverOnly() public view {
     SweepFees.Scope memory scope = script.parseScope("resolver", new address[](0));
@@ -361,9 +364,12 @@ contract SweepFeesTest is FeeScriptsSetup {
 
   function test_scope_oneVerifier() public view {
     SweepFees.Scope memory scope = script.parseScope("0x00010001", new address[](0));
+    // only the calls are under test here
+    // forge-lint: disable-start(unused-return)
     (BaseScript.Call[] memory calls,) = script.buildSweepBatch(
       _deployment(), _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), _bothTokens(), true, scope
     );
+    // forge-lint: disable-end(unused-return)
     assertEq(calls.length, 1);
     assertEq(calls[0].to, address(verifier));
   }
@@ -374,9 +380,12 @@ contract SweepFeesTest is FeeScriptsSetup {
     onlyB[0] = address(tokenB);
     SweepFees.Scope memory scope = script.parseScope("", onlyB);
 
+    // only the calls are under test here
+    // forge-lint: disable-start(unused-return)
     (BaseScript.Call[] memory calls,) = script.buildSweepBatch(
       _deployment(), _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), _bothTokens(), true, scope
     );
+    // forge-lint: disable-end(unused-return)
     assertEq(calls.length, 1, "only the verifier holds tokenB");
     assertEq(keccak256(calls[0].data), keccak256(script.buildWithdrawCall(address(verifier), onlyB).data));
   }

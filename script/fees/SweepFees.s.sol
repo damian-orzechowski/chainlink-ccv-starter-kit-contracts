@@ -68,6 +68,8 @@ contract SweepFees is BaseScript {
       string.concat("SweepFees: SWEEP_TARGET must be `resolver` or a 4-byte versionTag like 0x00010001, got ", target)
     );
     scope.onlyVerifier = true;
+    // casting to 'bytes4' is safe because the check above admits exactly 4 bytes of hex
+    // forge-lint: disable-next-line(unsafe-typecast)
     scope.verifierTag = bytes4(vm.parseBytes(target));
   }
 
@@ -210,14 +212,15 @@ contract SweepFees is BaseScript {
   ) private view returns (bool staged, Call memory call, uint256 problems) {
     bool sweep;
     (sweep, problems) = _sweepable(label, target, isResolver, intended);
-    if (!sweep) return (false, call, problems);
+    if (!sweep) return (staged, call, problems);
     (address[] memory held, uint256 broken) = _heldTokens(label, target, tokens, skipZeroBalances);
     problems += broken;
-    if (held.length == 0) {
+    staged = held.length != 0;
+    if (staged) {
+      call = buildWithdrawCall(target, held);
+    } else {
       console2.log(string.concat("  SKIP ", label, ": no fee-token balance"));
-      return (false, call, problems);
     }
-    return (true, buildWithdrawCall(target, held), problems);
   }
 
   /// @dev Whether `target` can be swept: it has code, its getter answers, and chain and
@@ -229,18 +232,17 @@ contract SweepFees is BaseScript {
     bool isResolver,
     address intended
   ) private view returns (bool sweep, uint256 problem) {
-    (bool ok, address aggregator, string memory why) = _aggregatorOf(target, isResolver);
-    if (!ok) return (false, _warnSkip(label, why));
-    if (aggregator != intended) return (false, _warnSkip(label, _aggregatorMismatch(aggregator, intended)));
-    if (aggregator == address(0)) {
+    (address aggregator, string memory why) = _aggregatorOf(target, isResolver);
+    if (bytes(why).length != 0) return (sweep, _warnSkip(label, why));
+    if (aggregator != intended) return (sweep, _warnSkip(label, _aggregatorMismatch(aggregator, intended)));
+    sweep = aggregator != address(0);
+    if (!sweep) {
       console2.log(
         string.concat(
           "  SKIP ", label, ": not in use (no feeAggregator on-chain or in config/operator/chains/<alias>.json)"
         )
       );
-      return (false, 0);
     }
-    return (true, 0);
   }
 
   function _warnSkip(
@@ -273,7 +275,8 @@ contract SweepFees is BaseScript {
     bytes4 tag
   ) private pure returns (bool found, address aggregator) {
     for (uint256 i = 0; i < operator.verifiers.length; ++i) {
-      if (operator.verifiers[i].versionTag == tag) return (true, operator.verifiers[i].roles.feeAggregator);
+      found = operator.verifiers[i].versionTag == tag;
+      if (found) return (found, operator.verifiers[i].roles.feeAggregator);
     }
   }
 
@@ -303,19 +306,19 @@ contract SweepFees is BaseScript {
     address verifier,
     address resolver
   ) public view returns (address verifierAggregator, address resolverAggregator) {
-    bool ok;
     string memory why;
     if (verifier.code.length != 0) {
-      (ok, verifierAggregator, why) = _aggregatorOf(verifier, false);
-      require(ok, string.concat("SweepFees: verifier ", why));
+      (verifierAggregator, why) = _aggregatorOf(verifier, false);
+      require(bytes(why).length == 0, string.concat("SweepFees: verifier ", why));
     }
     if (resolver.code.length != 0) {
-      (ok, resolverAggregator, why) = _aggregatorOf(resolver, true);
-      require(ok, string.concat("SweepFees: resolver ", why));
+      (resolverAggregator, why) = _aggregatorOf(resolver, true);
+      require(bytes(why).length == 0, string.concat("SweepFees: resolver ", why));
     }
   }
 
-  /// @dev Guarded on `code.length` before the call: a staticcall to a codeless address
+  /// @dev `why` is empty when the aggregator was read, else why it could not be.
+  ///      Guarded on `code.length` before the call: a staticcall to a codeless address
   ///      succeeds with empty returndata and the ABI-decode failure is NOT catchable by
   ///      try/catch, so the guard - not the catch - is what makes this safe. A deployed
   ///      contract whose getter still reverts is the wrong contract, not an unset
@@ -323,21 +326,22 @@ contract SweepFees is BaseScript {
   function _aggregatorOf(
     address target,
     bool isResolver
-  ) private view returns (bool ok, address aggregator, string memory why) {
+  ) private view returns (address aggregator, string memory why) {
     if (target.code.length == 0) {
-      return (false, address(0), string.concat("no code at ", vm.toString(target), " - stale or wrong-chain record"));
+      return (aggregator, string.concat("no code at ", vm.toString(target), " - stale or wrong-chain record"));
     }
     if (isResolver) {
       try VersionedVerifierResolver(target).getFeeAggregator() returns (address agg) {
-        return (true, agg, "");
+        aggregator = agg;
       } catch {
-        return (false, address(0), "getFeeAggregator() reverted - not a VersionedVerifierResolver at this address?");
+        why = "getFeeAggregator() reverted - not a VersionedVerifierResolver at this address?";
       }
+      return (aggregator, why);
     }
     try CommitteeVerifier(target).getDynamicConfig() returns (CommitteeVerifier.DynamicConfig memory dynamicConfig) {
-      return (true, dynamicConfig.feeAggregator, "");
+      aggregator = dynamicConfig.feeAggregator;
     } catch {
-      return (false, address(0), "getDynamicConfig() reverted - not a CommitteeVerifier at this address?");
+      why = "getDynamicConfig() reverted - not a CommitteeVerifier at this address?";
     }
   }
 
