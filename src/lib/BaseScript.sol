@@ -33,7 +33,8 @@ import {console2} from "forge-std/console2.sol";
 ///      applyRemoteChainConfigUpdates or applyAllowlistUpdates therefore starts with a
 ///      BatchPrecondition check per (verifier, destination) it touches, pinning that
 ///      destination's current getRemoteChainConfig. The Safe runs the batch atomically
-///      (MultiSend), so once that state changes the whole batch reverts.
+///      (MultiSend), so once that state changes the whole batch reverts. A pause is not
+///      pinned (`_pinsRemoteChainConfig`): see PauseLane.
 abstract contract BaseScript is Script {
   enum OutputMode {
     EOA,
@@ -217,10 +218,10 @@ abstract contract BaseScript is Script {
   /// @notice The calls a SAFE batch is written with: one BatchPrecondition check per
   ///         distinct (verifier, destination) whose remote chain config a staged call
   ///         rewrites, pinning that config as read now, then the staged calls in order.
-  /// @dev When such a call is staged and no BatchPrecondition is deployed, reverts unless
-  ///      `_batchPreconditionRequired()` is false, in which case the batch is written as
-  ///      staged with a warning.
+  /// @dev Reverts when such a call is staged and no BatchPrecondition is deployed. A
+  ///      script whose `_pinsRemoteChainConfig()` is false gets the staged calls unchanged.
   function _withPreconditions() internal view returns (Call[] memory calls) {
+    if (!_pinsRemoteChainConfig()) return _staged;
     uint256 total = 0;
     for (uint256 i = 0; i < _staged.length; ++i) {
       total += _rewrittenDestinations(_staged[i].data).length;
@@ -241,18 +242,11 @@ abstract contract BaseScript is Script {
       }
     }
 
-    if (unique != 0 && (batchPrecondition == address(0) || batchPrecondition.code.length == 0)) {
-      require(
-        !_batchPreconditionRequired(),
-        "BaseScript: this batch rewrites a verifier's remote chain config, and no BatchPrecondition is deployed"
-        " to stop a stale copy of it from undoing a later pause - run make deploy-batch-precondition first"
-      );
-      console2.log(
-        "[BaseScript] WARN: no BatchPrecondition deployed - this batch is NOT guarded against going stale;"
-        " execute it promptly and delete any copies once it has run (make deploy-batch-precondition)"
-      );
-      unique = 0;
-    }
+    require(
+      unique == 0 || batchPrecondition.code.length != 0,
+      "BaseScript: this batch rewrites a verifier's remote chain config, and no BatchPrecondition is deployed"
+      " to stop a stale copy of it from undoing a later pause - run make deploy-batch-precondition first"
+    );
     calls = new Call[](unique + _staged.length);
     for (uint256 i = 0; i < unique; ++i) {
       bytes memory readCall = abi.encodeCall(BaseVerifier.getRemoteChainConfig, (dests[i]));
@@ -278,9 +272,10 @@ abstract contract BaseScript is Script {
     }
   }
 
-  /// @dev Whether a batch that needs a precondition may be written without one. Override
-  ///      only for batches that must never be blocked, such as an emergency pause.
-  function _batchPreconditionRequired() internal view virtual returns (bool) {
+  /// @dev Whether this script's SAFE batches pin the remote chain configs they rewrite.
+  ///      Override to false only for a batch that is safe to run late and must not be
+  ///      blocked by unrelated changes: the lane pause.
+  function _pinsRemoteChainConfig() internal view virtual returns (bool) {
     return true;
   }
 

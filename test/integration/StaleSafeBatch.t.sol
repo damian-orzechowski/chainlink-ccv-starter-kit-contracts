@@ -36,9 +36,9 @@ contract StaleBatchHarness is BaseScript {
   }
 }
 
-/// @dev As PauseLane: never blocked by a missing BatchPrecondition.
-contract UnblockableBatchHarness is StaleBatchHarness {
-  function _batchPreconditionRequired() internal pure override returns (bool) {
+/// @dev As PauseLane: its batches are not pinned.
+contract UnpinnedBatchHarness is StaleBatchHarness {
+  function _pinsRemoteChainConfig() internal pure override returns (bool) {
     return false;
   }
 }
@@ -243,8 +243,8 @@ contract StaleSafeBatchTest is CommitteeVerifierSetup {
     noPrecondition.batch();
   }
 
-  function test_batch_anUnblockableBatchIsWrittenUnguardedWithoutABatchPrecondition() public {
-    UnblockableBatchHarness pause = new UnblockableBatchHarness();
+  function test_batch_aPauseNeedsNoBatchPrecondition() public {
+    UnpinnedBatchHarness pause = new UnpinnedBatchHarness();
     pause.init(address(0));
     pause.stage(address(verifier), _remoteCall(DEST, address(0), false));
     BaseScript.Call[] memory calls = pause.batch();
@@ -252,13 +252,29 @@ contract StaleSafeBatchTest is CommitteeVerifierSetup {
     assertEq(calls[0].to, address(verifier));
   }
 
-  function test_batch_anUnblockableBatchIsStillGuardedWhenABatchPreconditionExists() public {
-    UnblockableBatchHarness pause = new UnblockableBatchHarness();
+  function test_batch_aPauseIsNotPinnedEvenWithABatchPrecondition() public {
+    UnpinnedBatchHarness pause = new UnpinnedBatchHarness();
     pause.init(address(precondition));
     pause.stage(address(verifier), _remoteCall(DEST, address(0), false));
     BaseScript.Call[] memory calls = pause.batch();
-    assertEq(calls.length, 2);
-    assertEq(calls[0].to, address(precondition), "guarded like any other");
+    assertEq(calls.length, 1, "the staged call alone");
+    assertEq(calls[0].to, address(verifier));
+  }
+
+  /// @dev An allowlist edit that lands between building and executing a pause must not
+  ///      block the pause.
+  function test_pauseBatch_executesAfterAnUnrelatedChange() public {
+    _applyRemote(DEST, ROUTER, false);
+    UnpinnedBatchHarness pause = new UnpinnedBatchHarness();
+    pause.init(address(precondition));
+    pause.stage(address(verifier), _remoteCall(DEST, address(0), false));
+    BaseScript.Call[] memory calls = pause.batch();
+
+    verifier.applyAllowlistUpdates(_allowlistArgs(DEST, true, SENDER)); // lands first
+
+    (uint256 failedAt,) = _execute(calls);
+    assertEq(failedAt, calls.length, "every call ran");
+    assertEq(_router(DEST), address(0), "paused");
   }
 
   function test_flush_writesThePreconditionFirst() public {

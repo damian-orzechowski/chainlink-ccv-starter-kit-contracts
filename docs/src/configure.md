@@ -155,6 +155,11 @@ make apply-allowlists     CHAIN=sepolia TAG=$TAG RPC_URL=$SEPOLIA_RPC_URL OUTPUT
 make apply-signature-configs CHAIN=base_sepolia TAG=$TAG RPC_URL=$BASE_SEPOLIA_RPC_URL OUTPUT_MODE=EOA
 ```
 
+In SAFE mode, build and execute the `apply-remote-config` batch before building the
+`apply-allowlists` one. Both pin the lane's remote chain config as it was when they were built
+(see [Stale Safe batches](operations.md#stale-safe-batches)), so whichever of two batches built
+together executes second reverts with `StateChanged`.
+
 A `BpsFeeCommitteeVerifier` takes one more step on the source chain, after
 `apply-remote-config`: `make apply-bps-config` registers its price adapters and applies
 each lane's `bpsFeeConfig`. See [BPS fee configuration](deploy.md#bps-fee-configuration).

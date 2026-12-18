@@ -37,8 +37,13 @@ configs changes the whole batch reverts with `StateChanged`. Destinations the ba
 touch are not pinned.
 
 Without a deployed BatchPrecondition (`make deploy-batch-precondition`), `apply-remote-config`
-and `apply-allowlists` refuse to write the batch. `pause-lane` writes it unguarded with a
-`WARN`, since a pause must never wait on a deploy: execute it promptly and delete any copies.
+and `apply-allowlists` refuse to write the batch.
+
+`pause-lane` batches are never pinned. A pinned pause would revert if anything else changed
+the lane between building and executing it, such as an allowlist edit, and would need a
+rebuild and new signatures mid-incident. An old pause copy fails safe: it zeroes the router
+again, and the other fields it restores do nothing while the router is zero and are
+rewritten from the lane config when the lane is resumed.
 
 A batch that reverts this way is stale: delete it and rebuild it from the current config.
 The same applies to two batches built from the same state: whichever executes second reverts,

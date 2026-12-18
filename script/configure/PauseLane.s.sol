@@ -55,9 +55,12 @@ contract PauseLane is BaseScript {
     return address(_currentConfig(verifier, destChainSelector).router) == address(0);
   }
 
-  /// @dev An emergency pause must never wait on a deploy: without a BatchPrecondition the
-  ///      batch is written unguarded, with a warning (see BaseScript, stale batches).
-  function _batchPreconditionRequired() internal pure override returns (bool) {
+  /// @dev A pause batch is not pinned (see BaseScript, stale batches). Pinned, any change to
+  ///      the lane between building and executing it, such as an allowlist edit, would make
+  ///      the pause revert mid-incident, and it would wait on a BatchPrecondition deploy. A
+  ///      late copy fails safe: it zeroes the router again, and the other fields it restores
+  ///      do nothing while the router is zero and are rewritten from the lane config on resume.
+  function _pinsRemoteChainConfig() internal pure override returns (bool) {
     return false;
   }
 

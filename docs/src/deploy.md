@@ -87,8 +87,8 @@ make deploy-batch-precondition CHAIN=sepolia RPC_URL=$SEPOLIA_RPC_URL
 
 An ownerless, stateless contract, deployed through the factory with the same `resolverSalt`.
 It is recorded as `batchPrecondition` in the deployment record. SAFE-mode `apply-remote-config`
-and `apply-allowlists` refuse to write a batch until it is deployed (`pause-lane` writes one
-anyway, with a warning, so an emergency pause is never blocked). Each such batch starts with a
+and `apply-allowlists` refuse to write a batch until it is deployed (`pause-lane` does not
+need it, so an emergency pause is never blocked). Each such batch starts with a
 check that the destination's remote chain config is still what it was at
 build time (see [Stale Safe batches](operations.md#stale-safe-batches)). Re-running the target
 records an existing deploy without redeploying.

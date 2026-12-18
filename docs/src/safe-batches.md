@@ -97,11 +97,11 @@ passed?` — so it costs a re-run and nothing else. The batch's `chainId` comes 
 ## Batches go stale
 
 A batch that rewrites a verifier's remote chain config (`apply-remote-config`,
-`apply-allowlists`, `pause-lane`) starts with a `BatchPrecondition.requireUnchanged` call per
+`apply-allowlists`) starts with a `BatchPrecondition.requireUnchanged` call per
 destination it touches. It reverts the whole batch with `StateChanged` if that destination's
 config changed after the batch was built, so an old copy cannot undo a pause. Signers will see
-these calls first in the batch, to the chain's recorded `batchPrecondition`. See
-[Stale Safe batches](operations.md#stale-safe-batches).
+these calls first in the batch, to the chain's recorded `batchPrecondition`. A `pause-lane`
+batch has no such call. See [Stale Safe batches](operations.md#stale-safe-batches).
 
 ## Verify before signing
 
