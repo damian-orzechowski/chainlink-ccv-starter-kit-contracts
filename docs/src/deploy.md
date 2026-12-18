@@ -193,7 +193,9 @@ the copies in step:
 After deploying, the script prices one token through the live feeds. A revert there is
 only a **warning**, because a testnet feed may simply be stale, but it also catches a
 wrong feed address. Until the adapter prices, `getFee` values that token at zero (or
-reverts, with `setRequireAllTokensPriced(true)`).
+reverts, with `setRequireAllTokensPriced(true)`). A lane whose `bpsFeeConfig` is a constant
+fee (`feeBps: 0`, or `minFeeUSDCents == capUSDCents`) prices no token: its fee is always
+`minFeeUSDCents`, so neither applies there.
 
 Deploying does not register the adapter; `make apply-bps-config` does.
 

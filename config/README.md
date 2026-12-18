@@ -112,6 +112,8 @@ One file per direction: a second file with the same source and dest (even under 
   //    Absent = the contract default: disabled, so getFee charges the flat feeUSDCents.
   //    All four keys when present. Same bounds as setFeeConfig, checked at load:
   //    feeBps <= 10000, capUSDCents >= minFeeUSDCents, minFeeUSDCents > 0 when enabled.
+  //    Constant fee: feeBps 0, or minFeeUSDCents == capUSDCents, charges minFeeUSDCents per
+  //    token transfer without pricing any token (requireAllTokensPriced does not apply).
   // "bpsFeeConfig": {
   //   "enabled":        true,
   //   "feeBps":         5,      // 5 = 0.05% of the transfer's USD value
@@ -180,6 +182,7 @@ setting pushed on-chain.
       // OPTIONAL, BpsFeeCommitteeVerifier only -> setRequireAllTokensPriced, applied by
       // `make apply-bps-config`. true: getFee reverts for a transferred token with no
       // registered adapter (or a reverting one). Absent = false: such a token counts as zero.
+      // Lanes with a constant bpsFeeConfig (feeBps 0, or floor == cap) price no token either way.
       // "requireAllTokensPriced": false
     }
   ],
