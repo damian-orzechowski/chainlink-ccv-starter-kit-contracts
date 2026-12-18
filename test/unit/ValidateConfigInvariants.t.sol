@@ -71,6 +71,8 @@ contract ValidateConfigInvariantsTest is Test {
     c.threshold = threshold;
     c.signers = new address[](n);
     for (uint256 i = 0; i < n; ++i) {
+      // casting to 'uint160' is safe because n is a small test count
+      // forge-lint: disable-next-line(unsafe-typecast)
       c.signers[i] = address(uint160(0x1000 + i));
     }
   }
@@ -113,7 +115,7 @@ contract ValidateConfigInvariantsTest is Test {
   //  operator rules: catalogued tags
   // ---------------------------------------------------------------------------
 
-  function test_operatorRules_flagsAnUncataloguedTag() public view {
+  function test_operatorRules_flagsAnUnlistedTag() public view {
     Types.OperatorConfig memory operator;
     operator.verifiers = new Types.VerifierConfig[](1);
     operator.verifiers[0].versionTag = 0x00010009;
@@ -216,6 +218,8 @@ contract ValidateConfigInvariantsTest is Test {
   // ---------------------------------------------------------------------------
 
   function test_laneEndpoint_readsAWellFormedChain() public view {
+    // the threshold is covered by its own test
+    // forge-lint: disable-next-line(unused-return)
     (uint64 selector, bool hasTag,) = loader.laneEndpoint("zz-scratch-ownership-factory", TAG);
     assertTrue(selector != 0, "chain file read");
     assertFalse(hasTag, "no operator file: no tag");

@@ -503,11 +503,12 @@ contract ValidateConfig is Script {
     }
     // Through the seam: a malformed chain or operator file is reported by its own layer,
     // and must not abort the run here before the remaining lanes and deployments.
-    uint64 selector;
-    bool hasTag;
-    uint8 threshold;
-    try s_loader.laneEndpoint(aliasName, lane.versionTag) returns (uint64 sel, bool has, uint8 thr) {
-      (selector, hasTag, threshold) = (sel, has, thr);
+    // zeroed explicitly: the catch returns before any of them is read
+    uint64 selector = 0;
+    bool hasTag = false;
+    uint8 threshold = 0;
+    try s_loader.laneEndpoint(aliasName, lane.versionTag) returns (uint64 sel, bool has, uint8 minSigs) {
+      (selector, hasTag, threshold) = (sel, has, minSigs);
     } catch {
       _fail(
         lanePath,
