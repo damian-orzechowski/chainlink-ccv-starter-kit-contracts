@@ -34,10 +34,19 @@ contract CancelOwnership is BaseScript {
     string calldata target
   ) external {
     _initOutput(chainAlias);
+    _run(ConfigLib.readDeployment(chainAlias), target);
+  }
 
-    Types.Deployment memory deployment = ConfigLib.readDeployment(chainAlias);
+  /// @dev run() past output selection, with the deployment read as a parameter so a test
+  ///      can drive it without the env or `config/`.
+  function _run(
+    Types.Deployment memory deployment,
+    string memory rawTarget
+  ) internal {
+    // One spelling per contract, for the logs and the batch file name.
+    string memory target = ConfigLib.canonicalTarget(rawTarget);
     address to = ConfigLib.targetAddress(deployment, target);
-    require(to != address(0), string.concat("CancelOwnership: ", target, " not recorded for ", chainAlias));
+    require(to != address(0), string.concat("CancelOwnership: ", target, " not recorded for ", deployment.aliasName));
     _assertReachable(to, target);
     // SAFE-only: EOA runs execute now, so forge's pre-broadcast simulation already
     // reverts on a non-owner sender. Only a deferred batch can hide the mismatch.
@@ -48,6 +57,6 @@ contract CancelOwnership is BaseScript {
     console2.log("  clearing any pending owner (re-proposing address(0))");
 
     _stage(callFor(to));
-    _flush(string.concat("cancel-owner-", ConfigLib.canonicalTarget(target)));
+    _flush(string.concat("cancel-owner-", target));
   }
 }

@@ -42,6 +42,30 @@ contract TransferStorageLocationsAdminHarness is TransferStorageLocationsAdmin {
   }
 }
 
+contract AcceptOwnershipHarness is AcceptOwnership {
+  function runSafe(
+    string calldata outputAlias,
+    address safe,
+    Types.Deployment memory deployment,
+    string calldata target
+  ) external {
+    _initOutput(OutputMode.SAFE, outputAlias, safe);
+    _run(deployment, target);
+  }
+}
+
+contract CancelOwnershipHarness is CancelOwnership {
+  function runSafe(
+    string calldata outputAlias,
+    address safe,
+    Types.Deployment memory deployment,
+    string calldata target
+  ) external {
+    _initOutput(OutputMode.SAFE, outputAlias, safe);
+    _run(deployment, target);
+  }
+}
+
 /// @title OwnershipTest
 /// @notice Covers the ownership + storage-locations-admin ceremonies
 ///         against the real audited contracts.
@@ -441,6 +465,30 @@ contract OwnershipTest is CommitteeVerifierSetup {
 
     assertFalse(vm.exists(path), "the canonical batch was cleared by a differently spelled target");
     assertFalse(vm.exists(_batchPath(outputAlias, "transfer-owner-verifier-00010001")), "no second spelling written");
+  }
+
+  /// @dev Accept and cancel name their batch from the same canonical spelling, so a
+  ///      re-run with another spelling overwrites the first file instead of adding one.
+  function test_acceptOwnership_run_batchNameIsCanonical() public {
+    string memory outputAlias = "test/accept-owner-canonical";
+    new AcceptOwnershipHarness().runSafe(outputAlias, NEW_OWNER, _fixtureDeployment("x"), "verifier:0x00010001");
+    new AcceptOwnershipHarness().runSafe(outputAlias, NEW_OWNER, _fixtureDeployment("x"), "verifier:00010001");
+
+    string memory path = _batchPath(outputAlias, "accept-owner-verifier-0x00010001");
+    assertTrue(vm.exists(path), "batch written under the canonical name");
+    assertEq(vm.parseJsonAddress(vm.readFile(path), ".transactions[0].to"), address(verifier));
+    assertFalse(vm.exists(_batchPath(outputAlias, "accept-owner-verifier-00010001")), "no 0x-less file");
+    vm.removeFile(path);
+  }
+
+  function test_cancelOwnership_run_batchNameIsCanonical() public {
+    string memory outputAlias = "test/cancel-owner-canonical";
+    new CancelOwnershipHarness().runSafe(outputAlias, address(this), _fixtureDeployment("x"), "verifier:00010001");
+
+    string memory path = _batchPath(outputAlias, "cancel-owner-verifier-0x00010001");
+    assertTrue(vm.exists(path), "batch written under the canonical name");
+    assertFalse(vm.exists(_batchPath(outputAlias, "cancel-owner-verifier-00010001")), "no 0x-less file");
+    vm.removeFile(path);
   }
 
   function test_canonicalTarget_oneSpellingPerContract() public pure {
