@@ -20,11 +20,37 @@ contract SweepFeesHarness is SweepFees {
     _initOutput(OutputMode.SAFE, outputAlias, address(0x5AFE));
     _run(deployment.aliasName, deployment, operator, feeTokens, skipZeroBalances);
   }
+
+  function runSafeScoped(
+    string calldata outputAlias,
+    Types.Deployment memory deployment,
+    Types.OperatorConfig memory operator,
+    address[] memory feeTokens,
+    bool skipZeroBalances,
+    Scope memory scope
+  ) external {
+    _initOutput(OutputMode.SAFE, outputAlias, address(0x5AFE));
+    _run(deployment.aliasName, deployment, operator, feeTokens, skipZeroBalances, scope);
+  }
+}
+
+/// @dev Code with a catch-all fallback that returns nothing: every call to it "succeeds".
+contract SilentFallback {
+  fallback() external {}
+}
+
+/// @dev Code with a catch-all fallback that returns 16 bytes: too short for any word.
+contract ShortFallback {
+  fallback() external {
+    assembly {
+      mstore(0, 1)
+      return(0, 16)
+    }
+  }
 }
 
 /// @notice Exercises buildSweepBatch - the composed config-in, batch-out seam run()
-///         drives - and its parts, against the real audited contracts. The only
-///         untested gates are run()'s recorded-deployment and reachability requires.
+///         drives - and its parts, against the real audited contracts.
 contract SweepFeesTest is FeeScriptsSetup {
   SweepFees internal script;
 
@@ -37,49 +63,37 @@ contract SweepFeesTest is FeeScriptsSetup {
   //  sweepableTokens: entry validation
   // ---------------------------------------------------------------------------
 
-  function test_sweepableTokens_revertsOnZeroAddress() public {
+  /// @dev L-29: a broken entry in the append-only feeTokens is skipped, not fatal: it
+  ///      must not block the healthy tokens.
+  function test_sweepableTokens_skipsZeroAddress() public view {
     address[] memory tokens = _bothTokens();
     tokens[1] = address(0);
 
-    vm.expectRevert(bytes("SweepFees: feeTokens[1] in config/chains is the zero address, fix or remove the entry"));
-    // the expected revert is the assertion; the return never materialises
-    // forge-lint: disable-next-line(unused-return)
-    script.sweepableTokens(address(verifier), tokens, true);
+    address[] memory kept = script.sweepableTokens(address(verifier), tokens, true);
+    assertEq(kept.length, 1, "the zero entry is dropped");
+    assertEq(kept[0], address(tokenA));
   }
 
-  function test_sweepableTokens_revertsOnCodelessToken() public {
-    address ghost = address(0x60057);
-    address[] memory tokens = new address[](1);
-    tokens[0] = ghost;
+  function test_sweepableTokens_skipsCodelessToken() public view {
+    address[] memory tokens = new address[](2);
+    tokens[0] = address(0x60057);
+    tokens[1] = address(tokenA);
 
-    vm.expectRevert(
-      bytes(
-        string.concat(
-          "SweepFees: fee token ",
-          vm.toString(ghost),
-          " has no code - wrong address in config/chains, or wrong --rpc-url?"
-        )
-      )
-    );
-    // the expected revert is the assertion; the return never materialises
-    // forge-lint: disable-next-line(unused-return)
-    script.sweepableTokens(address(verifier), tokens, true);
+    address[] memory kept = script.sweepableTokens(address(verifier), tokens, true);
+    assertEq(kept.length, 1, "the codeless entry is dropped");
+    assertEq(kept[0], address(tokenA));
   }
 
-  /// @dev An address with code that is not an ERC20 (here: the resolver itself) must be
-  ///      rejected at build time instead of reverting the withdraw on-chain.
-  function test_sweepableTokens_revertsOnNonErc20() public {
-    address[] memory tokens = new address[](1);
+  /// @dev An address with code that is not an ERC20 (here: the resolver itself) is
+  ///      dropped at build time instead of reverting the withdraw on-chain.
+  function test_sweepableTokens_skipsNonErc20() public view {
+    address[] memory tokens = new address[](2);
     tokens[0] = address(resolver);
+    tokens[1] = address(tokenA);
 
-    vm.expectRevert(
-      bytes(
-        string.concat("SweepFees: fee token ", vm.toString(address(resolver)), " balanceOf reverted - not an ERC20?")
-      )
-    );
-    // the expected revert is the assertion; the return never materialises
-    // forge-lint: disable-next-line(unused-return)
-    script.sweepableTokens(address(verifier), tokens, true);
+    address[] memory kept = script.sweepableTokens(address(verifier), tokens, true);
+    assertEq(kept.length, 1, "the non-ERC20 entry is dropped");
+    assertEq(kept[0], address(tokenA));
   }
 
   // ---------------------------------------------------------------------------
@@ -229,10 +243,11 @@ contract SweepFeesTest is FeeScriptsSetup {
     );
   }
 
-  /// @dev A recorded verifier with no roles entry cannot be aggregator-checked, so the
-  ///      whole sweep fails closed rather than skipping it silently.
-  function test_batch_revertsWhenVerifierHasNoRolesEntry() public {
+  /// @dev A recorded verifier with no roles entry cannot be aggregator-checked, so it is
+  ///      skipped as a problem; the others still sweep.
+  function test_batch_skipsVerifierWithNoRolesEntry() public {
     _deploySecondVerifier();
+    tokenA.mint(address(verifierV2), 5e18);
 
     Types.Deployment memory deployment = _deployment();
     deployment.verifiers = new Types.VerifierDeployment[](2);
@@ -240,71 +255,254 @@ contract SweepFeesTest is FeeScriptsSetup {
     deployment.verifiers[0].addr = address(verifier);
     deployment.verifiers[1].versionTag = VERSION_TAG_V2;
     deployment.verifiers[1].addr = address(verifierV2);
-    Types.OperatorConfig memory operator = _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG);
-    operator.aliasName = "test_fee_chain"; // only verifier 1 declared
+    Types.OperatorConfig memory operator = _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG); // only verifier 1
 
-    vm.expectRevert(
-      bytes(
-        "ConfigLib: no verifiers entry for versionTag 0x00010002 in config/operator/chains/test_fee_chain.json"
-        " - declare that verifier first"
-      )
-    );
-    // the expected revert is the assertion; the return never materialises
-    // forge-lint: disable-next-line(unused-return)
-    script.buildSweepBatch(deployment, operator, _bothTokens(), true);
+    (BaseScript.Call[] memory calls, uint256 problems) =
+      script.buildSweepBatch(deployment, operator, _bothTokens(), true, _all());
+
+    assertEq(problems, 1, "verifier 2 reported");
+    assertEq(calls.length, 2, "verifier 1 + resolver still swept");
+    assertEq(calls[0].to, address(verifier));
+    assertEq(calls[1].to, address(resolver));
   }
 
-  function test_batch_revertsOnUndeclaredIntent() public {
-    vm.expectRevert(
-      bytes(
-        "SweepFees: verifier 0x00010001 feeAggregator is not declared in config/operator/chains/<alias>.json - declare it before sweeping"
-      )
+  function test_batch_skipsUndeclaredIntent() public view {
+    (BaseScript.Call[] memory calls, uint256 problems) = script.buildSweepBatch(
+      _deployment(), _rolesWithAggregators(address(0), RESOLVER_AGG), _bothTokens(), true, _all()
     );
-    // the expected revert is the assertion; the return never materialises
-    // forge-lint: disable-next-line(unused-return)
-    script.buildSweepBatch(_deployment(), _rolesWithAggregators(address(0), RESOLVER_AGG), _bothTokens(), true);
+    assertEq(problems, 1, "verifier aggregator only on-chain: drift");
+    assertEq(calls.length, 1, "the resolver still sweeps");
+    assertEq(calls[0].to, address(resolver));
   }
 
-  /// @dev An unset on-chain aggregator with one intended in config/operator/chains/<alias>.json is drift
-  ///      like any other mismatch, not a skippable state.
-  function test_batch_revertsOnIntendedButUnsetAggregator() public {
+  /// @dev An unset on-chain aggregator with one intended in config is drift like any
+  ///      other mismatch, not the not-in-use skip.
+  function test_batch_skipsIntendedButUnsetAggregator() public {
     _setVerifierAggregator(address(0));
 
-    vm.expectRevert(
-      bytes(
-        string.concat(
-          "SweepFees: verifier 0x00010001 feeAggregator on-chain ",
-          vm.toString(address(0)),
-          " does not match config/operator/chains/<alias>.json ",
-          vm.toString(VERIFIER_AGG)
-        )
-      )
+    (BaseScript.Call[] memory calls, uint256 problems) = script.buildSweepBatch(
+      _deployment(), _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), _bothTokens(), true, _all()
     );
-    // the expected revert is the assertion; the return never materialises
-    // forge-lint: disable-next-line(unused-return)
-    script.buildSweepBatch(_deployment(), _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), _bothTokens(), true);
+    assertEq(problems, 1);
+    assertEq(calls.length, 1);
+    assertEq(calls[0].to, address(resolver));
   }
 
-  function test_batch_revertsOnAggregatorDrift() public {
+  /// @dev Drift on the resolver never sends its fees to an unintended address: it is
+  ///      skipped, and the verifier still sweeps.
+  function test_batch_skipsAggregatorDrift() public view {
+    (BaseScript.Call[] memory calls, uint256 problems) = script.buildSweepBatch(
+      _deployment(), _rolesWithAggregators(VERIFIER_AGG, address(0xD41F7)), _bothTokens(), true, _all()
+    );
+    assertEq(problems, 1);
+    assertEq(calls.length, 1, "resolver skipped");
+    assertEq(calls[0].to, address(verifier));
+  }
+
+  // ---------------------------------------------------------------------------
+  //  L-29: one broken entry never blocks the chain's sweep
+  // ---------------------------------------------------------------------------
+
+  /// @dev The finding's case: a recorded verifier with no code (stale or wrong-chain
+  ///      record) used to revert the whole run, blocking the resolver's fees.
+  function test_batch_phantomVerifierDoesNotBlockResolver() public view {
+    Types.Deployment memory deployment = _deployment();
+    deployment.verifiers[0].addr = address(0xDEAD0001);
+
+    (BaseScript.Call[] memory calls, uint256 problems) =
+      script.buildSweepBatch(deployment, _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), _bothTokens(), true, _all());
+    assertEq(problems, 1);
+    assertEq(calls.length, 1);
+    assertEq(calls[0].to, address(resolver));
+  }
+
+  function test_batch_wrongContractAtVerifierDoesNotBlockResolver() public view {
+    Types.Deployment memory deployment = _deployment();
+    deployment.verifiers[0].addr = address(tokenA); // code, but no getDynamicConfig
+
+    (BaseScript.Call[] memory calls, uint256 problems) =
+      script.buildSweepBatch(deployment, _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), _bothTokens(), true, _all());
+    assertEq(problems, 1);
+    assertEq(calls.length, 1);
+    assertEq(calls[0].to, address(resolver));
+  }
+
+  function test_batch_brokenTokenDoesNotBlockHealthyTokens() public view {
+    address[] memory tokens = new address[](3);
+    tokens[0] = address(tokenA);
+    tokens[1] = address(0x60057); // codeless
+    tokens[2] = address(resolver); // not an ERC20
+
+    (BaseScript.Call[] memory calls, uint256 problems) =
+      script.buildSweepBatch(_deployment(), _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), tokens, true, _all());
+    // codeless once (validated once for the run); non-ERC20 once per contract.
+    assertEq(problems, 3);
+    address[] memory onlyA = new address[](1);
+    onlyA[0] = address(tokenA);
+    assertEq(calls.length, 2);
+    assertEq(keccak256(calls[1].data), keccak256(script.buildWithdrawCall(address(resolver), onlyA).data));
+  }
+
+  /// @dev A fallback that answers every call with nothing or too little would make a
+  ///      typed call's result undecodable, a revert try/catch cannot catch. Such a token is
+  ///      skipped like any other non-ERC20 and the healthy token is still swept.
+  function test_batch_tokenWithAFallbackDoesNotAbortTheRun() public {
+    address[] memory tokens = new address[](3);
+    tokens[0] = address(tokenA);
+    tokens[1] = address(new SilentFallback());
+    tokens[2] = address(new ShortFallback());
+
+    (BaseScript.Call[] memory calls, uint256 problems) =
+      script.buildSweepBatch(_deployment(), _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), tokens, true, _all());
+    assertEq(problems, 4, "both tokens, once per contract");
+    address[] memory onlyA = new address[](1);
+    onlyA[0] = address(tokenA);
+    assertEq(calls.length, 2);
+    assertEq(keccak256(calls[0].data), keccak256(script.buildWithdrawCall(address(verifier), onlyA).data));
+    assertEq(keccak256(calls[1].data), keccak256(script.buildWithdrawCall(address(resolver), onlyA).data));
+  }
+
+  function test_batch_fallbackAtVerifierDoesNotBlockResolver() public {
+    Types.Deployment memory deployment = _deployment();
+    deployment.verifiers[0].addr = address(new SilentFallback());
+
+    (BaseScript.Call[] memory calls, uint256 problems) =
+      script.buildSweepBatch(deployment, _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), _bothTokens(), true, _all());
+    assertEq(problems, 1);
+    assertEq(calls.length, 1);
+    assertEq(calls[0].to, address(resolver));
+  }
+
+  function test_batch_fallbackAtResolverDoesNotBlockVerifier() public {
+    Types.Deployment memory deployment = _deployment();
+    deployment.resolver = address(new ShortFallback());
+
+    (BaseScript.Call[] memory calls, uint256 problems) =
+      script.buildSweepBatch(deployment, _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), _bothTokens(), true, _all());
+    assertEq(problems, 1);
+    assertEq(calls.length, 1);
+    assertEq(calls[0].to, address(verifier));
+  }
+
+  /// @dev A resolver-only deployment (no verifier recorded) still sweeps the resolver.
+  function test_batch_noVerifierRecordedStillSweepsResolver() public view {
+    Types.Deployment memory deployment = _deployment();
+    deployment.verifiers = new Types.VerifierDeployment[](0);
+
+    (BaseScript.Call[] memory calls, uint256 problems) =
+      script.buildSweepBatch(deployment, _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), _bothTokens(), true, _all());
+    assertEq(problems, 0);
+    assertEq(calls.length, 1);
+    assertEq(calls[0].to, address(resolver));
+  }
+
+  // ---------------------------------------------------------------------------
+  //  SWEEP_TARGET / SWEEP_TOKENS
+  // ---------------------------------------------------------------------------
+
+  /// @dev Every contract and every configured token: the zero Scope.
+  function _all() internal pure returns (SweepFees.Scope memory scope) {
+    return scope;
+  }
+
+  function test_scope_resolverOnly() public view {
+    SweepFees.Scope memory scope = script.parseScope("resolver", new address[](0));
+    // a phantom verifier is not even looked at
+    Types.Deployment memory deployment = _deployment();
+    deployment.verifiers[0].addr = address(0xDEAD0001);
+
+    (BaseScript.Call[] memory calls, uint256 problems) =
+      script.buildSweepBatch(deployment, _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), _bothTokens(), true, scope);
+    assertEq(problems, 0);
+    assertEq(calls.length, 1);
+    assertEq(calls[0].to, address(resolver));
+  }
+
+  function test_scope_oneVerifier() public view {
+    SweepFees.Scope memory scope = script.parseScope("0x00010001", new address[](0));
+    // only the calls are under test here
+    // forge-lint: disable-start(unused-return)
+    (BaseScript.Call[] memory calls,) = script.buildSweepBatch(
+      _deployment(), _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), _bothTokens(), true, scope
+    );
+    // forge-lint: disable-end(unused-return)
+    assertEq(calls.length, 1);
+    assertEq(calls[0].to, address(verifier));
+  }
+
+  /// @dev The build-time-invisible case: a token that reverts on transfer is left out.
+  function test_scope_tokens() public view {
+    address[] memory onlyB = new address[](1);
+    onlyB[0] = address(tokenB);
+    SweepFees.Scope memory scope = script.parseScope("", onlyB);
+
+    // only the calls are under test here
+    // forge-lint: disable-start(unused-return)
+    (BaseScript.Call[] memory calls,) = script.buildSweepBatch(
+      _deployment(), _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), _bothTokens(), true, scope
+    );
+    // forge-lint: disable-end(unused-return)
+    assertEq(calls.length, 1, "only the verifier holds tokenB");
+    assertEq(keccak256(calls[0].data), keccak256(script.buildWithdrawCall(address(verifier), onlyB).data));
+  }
+
+  function test_scope_rejectsUnconfiguredToken() public {
+    address[] memory typo = new address[](1);
+    typo[0] = address(0x7E57);
+    SweepFees.Scope memory scope = script.parseScope("", typo);
     vm.expectRevert(
       bytes(
         string.concat(
-          "SweepFees: resolver feeAggregator on-chain ",
-          vm.toString(RESOLVER_AGG),
-          " does not match config/operator/chains/<alias>.json ",
-          vm.toString(address(0xD41F7))
+          "SweepFees: SWEEP_TOKENS entry ", vm.toString(address(0x7E57)), " is not in config/chains feeTokens"
         )
       )
     );
-    // the expected revert is the assertion; the return never materialises
     // forge-lint: disable-next-line(unused-return)
-    script.buildSweepBatch(_deployment(), _rolesWithAggregators(VERIFIER_AGG, address(0xD41F7)), _bothTokens(), true);
+    script.buildSweepBatch(_deployment(), _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), _bothTokens(), true, scope);
+  }
+
+  function test_scope_rejectsUnrecordedVerifier() public {
+    SweepFees.Scope memory scope = script.parseScope("0x00010009", new address[](0));
+    vm.expectRevert(bytes("SweepFees: SWEEP_TARGET 0x00010009 is not a recorded verifier"));
+    // forge-lint: disable-next-line(unused-return)
+    script.buildSweepBatch(_deployment(), _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG), _bothTokens(), true, scope);
+  }
+
+  function test_scope_rejectsMalformedTarget() public {
+    vm.expectRevert(
+      bytes("SweepFees: SWEEP_TARGET must be `resolver` or a 4-byte versionTag like 0x00010001, got verifiers")
+    );
+    // forge-lint: disable-next-line(unused-return)
+    script.parseScope("verifiers", new address[](0));
+  }
+
+  function test_run_targetedRunWritesItsOwnBatch() public {
+    string memory outputAlias = "test/sweep-targeted";
+    string memory full = _plantStaleBatch(outputAlias, "sweep-fees");
+
+    new SweepFeesHarness()
+      .runSafeScoped(
+        outputAlias,
+        _deployment(),
+        _rolesWithAggregators(VERIFIER_AGG, RESOLVER_AGG),
+        _bothTokens(),
+        true,
+        script.parseScope("resolver", new address[](0))
+      );
+
+    string memory targeted = string.concat("out/safe/", outputAlias, "/sweep-fees-resolver.json");
+    assertTrue(vm.exists(targeted), "targeted batch written under its own name");
+    assertTrue(vm.exists(full), "the full-sweep batch is not touched");
+    vm.removeFile(targeted);
+    vm.removeFile(full);
   }
 
   /// @dev A deployed contract whose getter reverts is the wrong contract at the
   ///      recorded address, not an unset aggregator.
   function test_readAggregators_revertsOnWrongContract() public {
-    vm.expectRevert(bytes("SweepFees: verifier getDynamicConfig() reverted - not a CommitteeVerifier at this address?"));
+    vm.expectRevert(
+      bytes("SweepFees: verifier getDynamicConfig() did not answer - not a CommitteeVerifier at this address?")
+    );
     // the expected revert is the assertion; the return never materialises
     // forge-lint: disable-next-line(unused-return)
     script.readAggregators(address(tokenA), address(resolver));

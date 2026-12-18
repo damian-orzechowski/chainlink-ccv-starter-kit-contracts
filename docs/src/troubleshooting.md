@@ -62,7 +62,8 @@ are always **0** clean, **1** finding, **2** could not run.
 |---|---|
 | `--rpc-url sepolia` fails | `foundry.toml` rpc_endpoints are commented out by default — pass the full URL (`$SEPOLIA_RPC_URL`) |
 | role check evaluated wrong account | keep `--aws` (or your signer flag) even when simulating without `--broadcast` |
-| fee sweep reverts `no code at verifier …` | fee scripts read balances at build time and need `--rpc-url` even in SAFE mode — see [Safe batches](safe-batches.md#when-an-rpc-is-required) |
+| fee sweep logs `WARN SKIP verifier …` / `resolver …` / `fee token …` | that contract or token cannot be swept safely (no code at the record, wrong contract, no roles entry, aggregator drift, or a broken `feeTokens` entry); the rest is still swept. Fix the named entry (`make drift` shows contract drift) and sweep again — see [Fee sweeping](operations.md#fee-sweeping) |
+| Safe sweep batch reverts in `withdrawFeeTokens` | a fee token reverts on transfer (paused, or the aggregator blacklisted): invisible at build time, and the batch is atomic. Rebuild without it with `SWEEP_TOKENS=<the healthy tokens>`, or `SWEEP_TARGET=resolver` / `<tag>` for one contract — see [Fee sweeping](operations.md#fee-sweeping) |
 
 ## Things no check can catch
 
