@@ -12,7 +12,11 @@
 #  compared and any difference is reported as a WARN — an existing file may carry an
 #  `rmn` already immutable in a deployed verifier.
 #
-#  Exit: 0 created or identical | 1 differs (nothing written) | 2 guard fail.
+#  A new file is published without replacing anything: if another writer creates the
+#  target between the existence check and the write, the run stops and writes nothing.
+#
+#  Exit: 0 created or identical | 1 differs (nothing written) | 2 guard fail, including
+#  a target created by another writer mid-run.
 # =============================================================================
 set -uo pipefail
 
@@ -75,11 +79,18 @@ jq -e . "$TMP" > /dev/null 2>&1 || {
 SEEDED="$(jqlib -r --slurpfile src "$FLAT_PATH" \
     'include "core-fields"; seeded(.; $src[0]) | join(", ")' "$TEMPLATE_PATH")"
 
-mv "$TMP" "$CONFIG_PATH" || {
-    echo "  ERROR could not move $TMP to $CONFIG_PATH" >&2
+# Publish with a hard link, not mv: link() fails when the target exists, so a file that
+# another bootstrap or a manual edit created after the existence check above is never
+# replaced (mv would rename over it). The EXIT trap then removes the temp name.
+if ! ln "$TMP" "$CONFIG_PATH" 2> /dev/null; then
+    if [ -e "$CONFIG_PATH" ]; then
+        echo "  GUARD FAIL $ALIAS: $CONFIG_PATH was created by another writer while bootstrapping."
+        echo "      Nothing written. Re-run bootstrap to compare that file with the $SOURCE_NAME source."
+        exit 2
+    fi
+    echo "  ERROR could not link $TMP to $CONFIG_PATH" >&2
     exit 2
-}
-trap - EXIT
+fi
 
 echo "  CREATED $CONFIG_PATH from $SOURCE_NAME: $SEEDED"
 exit 0
