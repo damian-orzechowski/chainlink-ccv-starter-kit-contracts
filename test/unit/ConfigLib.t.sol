@@ -274,6 +274,77 @@ contract ConfigLibTest is Test {
   }
 
   // ---------------------------------------------------------------------------
+  //  operator file read by alias: the alias it declares must equal the filename
+  // ---------------------------------------------------------------------------
+
+  string internal constant OPERATOR_ALIAS_MISMATCH =
+    "ConfigLib: config/operator/chains/zz-scratch-alias-mismatch.json declares alias 'zz-scratch-alias-other' (must equal the filename)";
+
+  function test_readOperator_readsWhenAliasEqualsFilename() public view {
+    assertEq(ConfigLib.readOperator("zz-scratch-alias-match").aliasName, "zz-scratch-alias-match");
+    assertEq(
+      ConfigLib.readOperatorOrEmpty("zz-scratch-alias-match").resolver.roles.owner,
+      address(0x2000000000000000000000000000000000000001),
+      "the file is read, not the empty default"
+    );
+  }
+
+  function test_readOperator_revertsWhenFileDeclaresAnotherAlias() public {
+    try this.callReadOperator("zz-scratch-alias-mismatch") {
+      fail();
+    } catch Error(string memory reason) {
+      assertEq(reason, OPERATOR_ALIAS_MISMATCH);
+    }
+  }
+
+  function test_readOperatorOrEmpty_revertsWhenFileDeclaresAnotherAlias() public {
+    try this.callReadOperatorOrEmpty("zz-scratch-alias-mismatch") {
+      fail();
+    } catch Error(string memory reason) {
+      assertEq(reason, OPERATOR_ALIAS_MISMATCH);
+    }
+  }
+
+  function test_readOperatorOrEmpty_missingReturnsAliasOnly() public view {
+    Types.OperatorConfig memory operator = ConfigLib.readOperatorOrEmpty("does-not-exist-xyz");
+    assertEq(operator.aliasName, "does-not-exist-xyz", "alias set");
+    assertEq(operator.verifiers.length, 0, "no verifiers");
+  }
+
+  function test_committeeFor_revertsWhenTheSourceFileDeclaresAnotherAlias() public {
+    Types.LaneConfig memory lane;
+    lane.source.aliasName = "zz-scratch-alias-mismatch";
+    lane.versionTag = bytes4(0x00010001);
+
+    try this.callCommitteeFor(lane) {
+      fail();
+    } catch Error(string memory reason) {
+      assertEq(reason, OPERATOR_ALIAS_MISMATCH);
+    }
+  }
+
+  /// @dev External wrapper: library internals inline, and the revert must happen in a CALL.
+  function callReadOperator(
+    string calldata aliasName
+  ) external view returns (Types.OperatorConfig memory) {
+    return ConfigLib.readOperator(aliasName);
+  }
+
+  /// @dev External wrapper: library internals inline, and the revert must happen in a CALL.
+  function callReadOperatorOrEmpty(
+    string calldata aliasName
+  ) external view returns (Types.OperatorConfig memory) {
+    return ConfigLib.readOperatorOrEmpty(aliasName);
+  }
+
+  /// @dev External wrapper: library internals inline, and the revert must happen in a CALL.
+  function callCommitteeFor(
+    Types.LaneConfig calldata lane
+  ) external view returns (Types.SignatureConfig memory) {
+    return ConfigLib.committeeFor(lane);
+  }
+
+  // ---------------------------------------------------------------------------
   //  allowedFinality: the typed block (config/operator/chains)
   // ---------------------------------------------------------------------------
   function test_readOperatorByPath_parsesAllowedFinalityBlock() public {

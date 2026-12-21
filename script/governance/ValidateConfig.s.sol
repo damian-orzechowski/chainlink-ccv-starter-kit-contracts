@@ -378,7 +378,10 @@ contract ValidateConfig is Script {
         string.concat(side, " selector does not match ", chainPath, " - the chain file is API-synced; fix the lane")
       );
     }
-    Types.OperatorConfig memory operator = ConfigLib.readOperatorOrEmpty(aliasName);
+    // Read by path: a file that declares another alias still loads here, and _checkOperator reports it.
+    Types.OperatorConfig memory operator;
+    string memory operatorPath = ConfigLib.operatorPath(aliasName);
+    if (vm.exists(operatorPath)) operator = ConfigLib.readOperatorByPath(operatorPath);
     if (!ConfigLib.hasVerifierConfigTag(operator, lane.versionTag)) {
       _fail(
         lanePath,

@@ -265,6 +265,51 @@ contract DeploymentRecordTest is Test {
     assertEq(d.verifiers.length, 0);
   }
 
+  function test_readDeployment_readsWhenAliasEqualsFilename() public {
+    string memory path = _writeScratchRecord("zz-scratch-alias-match", "zz-scratch-alias-match");
+
+    assertEq(ConfigLib.readDeployment("zz-scratch-alias-match").factory, FACTORY);
+    assertEq(
+      ConfigLib.readDeploymentOrEmpty("zz-scratch-alias-match").factory,
+      FACTORY,
+      "the file is read, not the empty default"
+    );
+
+    vm.removeFile(path);
+  }
+
+  function test_readDeployment_revertsWhenFileDeclaresAnotherAlias() public {
+    string memory path = _writeScratchRecord("zz-scratch-alias-read", "zz-scratch-alias-read-other");
+
+    try reader.readByAlias("zz-scratch-alias-read") {
+      fail();
+    } catch Error(string memory reason) {
+      assertEq(
+        reason,
+        "ConfigLib: config/deployments/zz-scratch-alias-read.json declares alias 'zz-scratch-alias-read-other' (must equal the filename)"
+      );
+    }
+
+    vm.removeFile(path);
+  }
+
+  /// @dev The deploy scripts read the record by alias and write it back under the alias
+  ///      the record carries.
+  function test_readThenWrite_doesNotWriteTheFileOfTheAliasARecordDeclares() public {
+    string memory path = _writeScratchRecord("zz-scratch-alias-write", "zz-scratch-alias-write-other");
+    string memory otherPath = ConfigLib.deploymentPath("zz-scratch-alias-write-other");
+    if (vm.exists(otherPath)) vm.removeFile(otherPath);
+
+    try reader.readThenWrite("zz-scratch-alias-write") {
+      fail();
+    } catch Error(string memory reason) {
+      assertTrue(vm.contains(reason, "declares alias 'zz-scratch-alias-write-other'"), reason);
+    }
+    assertFalse(vm.exists(otherPath), "the other alias's record is not written");
+
+    vm.removeFile(path);
+  }
+
   function test_read_revertsOnDuplicateTag() public {
     _expectReadRevert(
       "dup",
@@ -354,6 +399,18 @@ contract DeploymentRecordTest is Test {
     vm.removeFile(path);
   }
 
+  /// @dev Writes config/deployments/<fileAlias>.json declaring `declaredAlias`. The
+  ///      alias-keyed readers only look there; zz-scratch-* is the fixture marker.
+  function _writeScratchRecord(
+    string memory fileAlias,
+    string memory declaredAlias
+  ) private returns (string memory path) {
+    path = ConfigLib.deploymentPath(fileAlias);
+    Types.Deployment memory record = _record();
+    record.aliasName = declaredAlias;
+    ConfigLib.writeDeploymentByPath(path, record);
+  }
+
   function _allowList() internal pure returns (address[] memory allowList) {
     allowList = new address[](1);
     allowList[0] = ALLOWLISTED;
@@ -415,5 +472,17 @@ contract RecordReader {
     string memory path
   ) external view returns (Types.Deployment memory) {
     return ConfigLib.readDeploymentByPath(path);
+  }
+
+  function readByAlias(
+    string memory aliasName
+  ) external view returns (Types.Deployment memory) {
+    return ConfigLib.readDeployment(aliasName);
+  }
+
+  function readThenWrite(
+    string memory aliasName
+  ) external {
+    ConfigLib.writeDeployment(ConfigLib.readDeploymentOrEmpty(aliasName));
   }
 }

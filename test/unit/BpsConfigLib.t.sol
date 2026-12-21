@@ -20,6 +20,12 @@ contract BpsConfigHarness {
     return BpsConfigLib.readVerifierPoliciesByPath(path);
   }
 
+  function readPoliciesByAlias(
+    string calldata aliasName
+  ) external view returns (BpsConfigLib.VerifierBpsPolicy[] memory) {
+    return BpsConfigLib.readVerifierPolicies(aliasName);
+  }
+
   function requireBpsVerifier(
     Types.Deployment calldata deployment,
     bytes4 tag
@@ -167,6 +173,17 @@ contract BpsConfigLibTest is Test {
       harness.readPolicies("config/operator/chains/sepolia.example.json");
     for (uint256 i = 0; i < policies.length; ++i) {
       assertFalse(policies[i].requireAllTokensPriced);
+    }
+  }
+
+  function test_policies_byAliasRevertsWhenFileDeclaresAnotherAlias() public {
+    try harness.readPoliciesByAlias("zz-scratch-alias-mismatch") {
+      fail();
+    } catch Error(string memory reason) {
+      assertEq(
+        reason,
+        "ConfigLib: config/operator/chains/zz-scratch-alias-mismatch.json declares alias 'zz-scratch-alias-other' (must equal the filename)"
+      );
     }
   }
 

@@ -68,7 +68,7 @@ contract SnapshotOperator is BaseScript {
 
     string memory existing = ConfigLib.operatorPath(chainAlias);
     Types.OperatorConfig memory declared;
-    if (vm.exists(existing)) declared = ConfigLib.readOperatorByPath(existing);
+    if (vm.exists(existing)) declared = ConfigLib.readOperator(chainAlias);
 
     Types.OperatorConfig memory operator = snapshot(deployment, declared.priceAdapters);
     BpsConfigLib.VerifierBpsPolicy[] memory policies = snapshotBpsPolicies(deployment);

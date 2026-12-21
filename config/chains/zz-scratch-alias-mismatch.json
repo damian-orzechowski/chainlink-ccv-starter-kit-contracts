@@ -1,0 +1,9 @@
+{
+  "alias": "zz-scratch-alias-mismatch",
+  "chainId": 31337,
+  "chainSelector": "1111",
+  "router": "0x0000000000000000000000000000000000000000",
+  "rmn": "0x0000000000000000000000000000000000000000",
+  "feeTokens": [],
+  "explorerAddressPath": ""
+}

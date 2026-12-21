@@ -16,6 +16,7 @@ contract SnapshotOperatorTest is CommitteeVerifierSetup {
   SnapshotOperator internal script;
 
   string internal constant ALIAS = "snapshot_test_chain";
+  string internal constant ALIAS_MISMATCH = "zz-scratch-alias-mismatch";
   string internal constant STORAGE_LOCATION = "https://aggregator.example/ccv";
   address internal constant RESOLVER_FEE_AGGREGATOR = address(0xFEE2);
 
@@ -165,6 +166,23 @@ contract SnapshotOperatorTest is CommitteeVerifierSetup {
     DriftCheck drift = new DriftCheck();
     assertEq(drift.checkRoles(_deployment(), promoted), 0, "a fresh snapshot must never drift against its source");
     assertEq(drift.checkVerifierConfig(_deployment(), promoted), 0, "verifier settings agree too");
+  }
+
+  /// @dev run() checks the chain id, so the alias has a committed chain file
+  ///      (config/chains/zz-scratch-alias-mismatch.json) with chain id 31337.
+  function test_run_revertsWhenTheOperatorFileDeclaresAnotherAlias() public {
+    Types.Deployment memory deployment = _deployment();
+    deployment.aliasName = ALIAS_MISMATCH;
+    ConfigLib.writeDeployment(deployment);
+
+    vm.expectRevert(
+      bytes(
+        "ConfigLib: config/operator/chains/zz-scratch-alias-mismatch.json declares alias 'zz-scratch-alias-other' (must equal the filename)"
+      )
+    );
+    script.run(ALIAS_MISMATCH);
+
+    vm.removeFile(ConfigLib.deploymentPath(ALIAS_MISMATCH));
   }
 
   function _deployment() internal view returns (Types.Deployment memory deployment) {

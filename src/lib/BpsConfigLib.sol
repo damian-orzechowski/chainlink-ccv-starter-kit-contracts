@@ -132,19 +132,26 @@ library BpsConfigLib {
   // --------------------------------------------------------------------------
 
   /// @notice Each verifier entry's bps posture; empty when the chain has no operator file.
+  ///         Reverts when the file declares another alias.
   function readVerifierPolicies(
     string memory aliasName
   ) internal view returns (VerifierBpsPolicy[] memory policies) {
     string memory path = ConfigLib.operatorPath(aliasName);
     if (!vm.exists(path)) return policies;
-    return readVerifierPoliciesByPath(path);
+    return _readVerifierPolicies(ConfigLib.readOperator(aliasName), path);
   }
 
-  /// @dev Indexes match the standard loader's `verifiers`, which supplies the tags.
   function readVerifierPoliciesByPath(
     string memory path
   ) internal view returns (VerifierBpsPolicy[] memory policies) {
-    Types.OperatorConfig memory operator = ConfigLib.readOperatorByPath(path);
+    return _readVerifierPolicies(ConfigLib.readOperatorByPath(path), path);
+  }
+
+  /// @dev Indexes match the standard loader's `verifiers`, which supplies the tags.
+  function _readVerifierPolicies(
+    Types.OperatorConfig memory operator,
+    string memory path
+  ) private view returns (VerifierBpsPolicy[] memory policies) {
     string memory json = vm.readFile(path);
     policies = new VerifierBpsPolicy[](operator.verifiers.length);
     for (uint256 i = 0; i < operator.verifiers.length; ++i) {

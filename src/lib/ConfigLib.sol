@@ -491,10 +491,13 @@ library ConfigLib {
     return string.concat(OPERATOR_DIR, aliasName, ".json");
   }
 
+  /// @notice Operator config of `aliasName`. Reverts when the file declares another alias.
   function readOperator(
     string memory aliasName
-  ) internal view returns (Types.OperatorConfig memory) {
-    return readOperatorByPath(operatorPath(aliasName));
+  ) internal view returns (Types.OperatorConfig memory operator) {
+    string memory path = operatorPath(aliasName);
+    operator = readOperatorByPath(path);
+    _requireAlias(operator.aliasName, aliasName, path);
   }
 
   /// @notice Operator config, or a zeroed struct if the file does not exist. Lets optional
@@ -502,8 +505,7 @@ library ConfigLib {
   function readOperatorOrEmpty(
     string memory aliasName
   ) internal view returns (Types.OperatorConfig memory operator) {
-    string memory path = operatorPath(aliasName);
-    if (vm.exists(path)) return readOperatorByPath(path);
+    if (vm.exists(operatorPath(aliasName))) return readOperator(aliasName);
     operator.aliasName = aliasName;
   }
 
@@ -803,6 +805,18 @@ library ConfigLib {
     return keccak256(bytes(left)) == keccak256(bytes(right));
   }
 
+  /// @dev Reverts when the alias a file declares is not the alias it was read for.
+  function _requireAlias(
+    string memory declared,
+    string memory aliasName,
+    string memory path
+  ) private pure {
+    require(
+      _stringsEqual(declared, aliasName),
+      string.concat("ConfigLib: ", path, " declares alias '", declared, "' (must equal the filename)")
+    );
+  }
+
   // --------------------------------------------------------------------------
   //  deployments (addresses + deploy params; written by the deploy scripts)
   // --------------------------------------------------------------------------
@@ -812,10 +826,13 @@ library ConfigLib {
     return string.concat(DEPLOYMENTS_DIR, aliasName, ".json");
   }
 
+  /// @notice Deployment record of `aliasName`. Reverts when the file declares another alias.
   function readDeployment(
     string memory aliasName
-  ) internal view returns (Types.Deployment memory) {
-    return readDeploymentByPath(deploymentPath(aliasName));
+  ) internal view returns (Types.Deployment memory deployment) {
+    string memory path = deploymentPath(aliasName);
+    deployment = readDeploymentByPath(path);
+    _requireAlias(deployment.aliasName, aliasName, path);
   }
 
   function readDeploymentByPath(
@@ -973,8 +990,7 @@ library ConfigLib {
   function readDeploymentOrEmpty(
     string memory aliasName
   ) internal view returns (Types.Deployment memory deployment) {
-    string memory path = deploymentPath(aliasName);
-    if (vm.exists(path)) return readDeploymentByPath(path);
+    if (vm.exists(deploymentPath(aliasName))) return readDeployment(aliasName);
     deployment.aliasName = aliasName;
   }
 
