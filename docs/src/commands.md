@@ -26,6 +26,7 @@ the target does not broadcast, or broadcasts unconditionally as EOA.
 | `make lint-sh` | shellcheck every wrapper script | n/a | n/a | none |
 | `make lint-typos` | spell-check the whole repo (needs crate-ci/typos: cargo install typos-cli) | n/a | n/a | none |
 | `make sync-selftest` | offline tests for the config-sync write/override semantics | n/a | n/a | none |
+| `make verify-selftest` | offline tests for how verify.sh reads the deployment record | n/a | n/a | none |
 | `make clean` | forge clean | n/a | n/a | none |
 
 ## Chain config

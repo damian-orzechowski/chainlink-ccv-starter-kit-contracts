@@ -5,7 +5,7 @@
 
 .PHONY: help install install-forge build build-dev clean \
         check-forge seed-operator-config \
-        test sync-selftest fmt fmt-check lint lint-sh lint-typos \
+        test sync-selftest verify-selftest fmt fmt-check lint lint-sh lint-typos \
         bootstrap-factory deploy-resolver deploy-verifier deploy-bps-verifier deploy-price-adapter verify \
         apply-remote-config pause-lane apply-allowlists apply-signature-configs \
         set-dynamic-config set-finality-config update-storage-locations apply-bps-config remove-price-adapter \
@@ -128,6 +128,9 @@ lint-typos:       ## spell-check the whole repo (needs crate-ci/typos: cargo ins
 
 sync-selftest:    ## offline tests for the config-sync write/override semantics
 	./script/config/selftest.sh
+
+verify-selftest:  ## offline tests for how verify.sh reads the deployment record
+	./script/deploy/verify-selftest.sh
 
 clean:            ## forge clean
 	forge clean

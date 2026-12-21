@@ -104,10 +104,31 @@ done
 # Indexing a non-object errors in jq and yields empty output, so every contract would
 # report as "not recorded" — a real deployment silently reported as absent. Check the
 # shape once, up front, rather than per lookup.
-if ! jq -e '(.factory | type == "object") and (.resolver | type == "object") and (.verifiers | type == "array")' \
+if ! jq -e 'def text: type == "string" and length > 0;
+        def addr: type == "string" and test("^0x[0-9a-fA-F]{40}$") and (test("^0x0{40}$") | not);
+        (.factory | type == "object") and (.resolver | type == "object")
+        and (.verifiers | type == "array")
+        and all(.verifiers[]; type == "object" and (.versionTag | text) and (.address | addr)
+            and (.contract | . == null or text))
+        and (.priceAdapters | type == "null" or type == "array")
+        and all((.priceAdapters // [])[]; type == "object" and (.args.token | text) and (.address | addr)
+            and (.contract | text))' \
     "$DEPLOY_FILE" > /dev/null 2>&1; then
     echo "[verify] MALFORMED: $DEPLOY_FILE" >&2
-    echo "         .factory and .resolver must be objects holding an address and .verifiers" >&2
+    echo "         .factory and .resolver must be objects holding an address, .verifiers an array" >&2
+    echo "         and .priceAdapters absent, null or an array. Every entry must be an object whose" >&2
+    echo "         address is a non-zero 20-byte hex address; a verifier needs a non-empty versionTag" >&2
+    echo "         and a contract that is absent, null or non-empty; an adapter needs a non-empty" >&2
+    echo "         args.token and contract. See config/deployments/_template.json." >&2
+    exit 2
+fi
+
+# One tab-separated row per entry: verifiers (versionTag, address, contract, encodedArgs)
+# and price adapters (token, address, contract, encodedArgs).
+if ! VERIFIER_ROWS="$(jq -r '.verifiers[] | [.versionTag, .address, (.contract // "CommitteeVerifier"), (.encodedArgs // "MISSING")] | @tsv' "$DEPLOY_FILE")" \
+    || ! ADAPTER_ROWS="$(jq -r '(.priceAdapters // [])[] | [.args.token, .address, .contract, (.encodedArgs // "MISSING")] | @tsv' "$DEPLOY_FILE")"; then
+    echo "[verify] MALFORMED: $DEPLOY_FILE" >&2
+    echo "         a .verifiers or .priceAdapters entry holds an encodedArgs that is an object or" >&2
     echo "         an array; see config/deployments/_template.json." >&2
     exit 2
 fi
@@ -195,7 +216,7 @@ if [ -z "$ONLY" ] || [ "$ONLY" = "verifiers" ] || [ -n "$ONLY_TAG" ]; then
             continue
         fi
         verify_one "verifier $tag ($contract)" "$src" "$vaddr" "$encoded" || rc=1
-    done < <(jq -r '.verifiers[]? | [.versionTag, .address, (.contract // "CommitteeVerifier"), (.encodedArgs // "MISSING")] | @tsv' "$DEPLOY_FILE")
+    done <<< "$VERIFIER_ROWS"
     if [ -z "$found" ]; then
         if [ -n "$ONLY_TAG" ]; then
             echo "[verify] no verifier with versionTag $ONLY_TAG recorded in $DEPLOY_FILE" >&2
@@ -220,7 +241,7 @@ if [ -z "$ONLY" ] || [ "$ONLY" = "adapters" ] || [ -n "$ONLY_TOKEN" ]; then
             continue
         fi
         verify_one "price adapter $token ($contract)" "$src" "$aaddr" "$encoded" || rc=1
-    done < <(jq -r '.priceAdapters[]? | [.args.token, .address, .contract, (.encodedArgs // "MISSING")] | @tsv' "$DEPLOY_FILE")
+    done <<< "$ADAPTER_ROWS"
     if [ -z "$found" ]; then
         if [ -n "$ONLY_TOKEN" ]; then
             echo "[verify] no price adapter for token $ONLY_TOKEN recorded in $DEPLOY_FILE" >&2
