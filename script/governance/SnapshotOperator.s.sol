@@ -38,11 +38,12 @@ import {console2} from "forge-std/console2.sol";
 ///      storage-locations admin IS readable and is reported to the console (it has no
 ///      home in the operator schema, which records settled state only).
 /// @dev BpsFeeCommitteeVerifier extras: each bps verifier entry gets its live
-///      `requireAllTokensPriced`, and `priceAdapters[]` is rebuilt from the adapters the
-///      bps verifiers point at (`getPriceAdapter(token)`), described from each adapter's
-///      public immutables. The verifier cannot list its tokens, so the token list is the
-///      deployment record's `priceAdapters[]` plus the tokens the current operator file
-///      declares; an adapter registered by hand for any other token is not seen.
+///      `requireAllTokensPriced` and its `pricedTokens` (`getPriceAdapter(token)` per
+///      token), and `priceAdapters[]` is rebuilt from the adapters the bps verifiers point
+///      at, described from each adapter's public immutables. The verifier cannot list its
+///      tokens, so the token list is the deployment record's `priceAdapters[]` plus the
+///      tokens the current operator file declares; an adapter registered by hand for any
+///      other token is not seen.
 ///
 /// Usage:
 ///   forge script script/governance/SnapshotOperator.s.sol --sig "run(string)" sepolia --rpc-url $SEPOLIA_RPC_URL
@@ -71,7 +72,9 @@ contract SnapshotOperator is BaseScript {
     if (vm.exists(existing)) declared = ConfigLib.readOperatorByPath(existing);
 
     Types.OperatorConfig memory operator = snapshot(deployment, declared.priceAdapters);
-    BpsConfigLib.VerifierBpsPolicy[] memory policies = snapshotBpsPolicies(deployment);
+    BpsConfigLib.VerifierBpsPolicy[] memory declaredPolicies;
+    if (vm.exists(existing)) declaredPolicies = BpsConfigLib.readVerifierPoliciesByPath(existing);
+    BpsConfigLib.VerifierBpsPolicy[] memory policies = snapshotBpsPolicies(deployment, declaredPolicies);
     _carryOverCommittees(declared, operator, vm.exists(existing));
 
     console2.log("[SnapshotOperator] chain:", chainAlias);
@@ -90,6 +93,10 @@ contract SnapshotOperator is BaseScript {
         console2.log(
           "    requireAllTokensPriced:",
           BpsConfigLib.requireAllTokensPricedFor(policies, deployment.verifiers[i].versionTag)
+        );
+        console2.log(
+          "    pricedTokens:         ",
+          BpsConfigLib.pricedTokensFor(policies, deployment.verifiers[i].versionTag).length
         );
       }
 
@@ -206,18 +213,32 @@ contract SnapshotOperator is BaseScript {
   //  BpsFeeCommitteeVerifier extras
   // --------------------------------------------------------------------------
 
-  /// @notice `requireAllTokensPriced` of every recorded bps verifier; stock verifiers have
-  ///         no such setting and get no entry.
+  /// @notice `snapshotBpsPolicies` with the record as the only source of tokens.
   function snapshotBpsPolicies(
     Types.Deployment memory deployment
+  ) public view returns (BpsConfigLib.VerifierBpsPolicy[] memory policies) {
+    return snapshotBpsPolicies(deployment, new BpsConfigLib.VerifierBpsPolicy[](0));
+  }
+
+  /// @notice `requireAllTokensPriced` and `pricedTokens` of every recorded bps verifier;
+  ///         stock verifiers have no such settings and get no entry.
+  /// @dev Per verifier, the tokens asked about are the ones `declared` lists for its tag,
+  ///      then the record's; one with no adapter registered is left out.
+  function snapshotBpsPolicies(
+    Types.Deployment memory deployment,
+    BpsConfigLib.VerifierBpsPolicy[] memory declared
   ) public view returns (BpsConfigLib.VerifierBpsPolicy[] memory policies) {
     policies = new BpsConfigLib.VerifierBpsPolicy[](deployment.verifiers.length);
     uint256 n = 0;
     for (uint256 i = 0; i < deployment.verifiers.length; ++i) {
       if (!BpsConfigLib.isBpsVerifier(deployment.verifiers[i])) continue;
+      BpsFeeCommitteeVerifier bps = BpsFeeCommitteeVerifier(deployment.verifiers[i].addr);
       policies[n++] = BpsConfigLib.VerifierBpsPolicy({
         versionTag: deployment.verifiers[i].versionTag,
-        requireAllTokensPriced: BpsFeeCommitteeVerifier(deployment.verifiers[i].addr).requireAllTokensPriced()
+        requireAllTokensPriced: bps.requireAllTokensPriced(),
+        pricedTokens: _snapshotPricedTokens(
+          bps, deployment, BpsConfigLib.pricedTokensFor(declared, deployment.verifiers[i].versionTag)
+        )
       });
     }
     assembly {
@@ -225,12 +246,35 @@ contract SnapshotOperator is BaseScript {
     }
   }
 
+  function _snapshotPricedTokens(
+    BpsFeeCommitteeVerifier bps,
+    Types.Deployment memory deployment,
+    BpsConfigLib.PricedToken[] memory declared
+  ) private view returns (BpsConfigLib.PricedToken[] memory priced) {
+    priced = new BpsConfigLib.PricedToken[](declared.length + deployment.priceAdapters.length);
+    uint256 n = 0;
+    for (uint256 i = 0; i < declared.length; ++i) {
+      address live = address(bps.getPriceAdapter(declared[i].token));
+      if (live != address(0)) priced[n++] = BpsConfigLib.PricedToken({token: declared[i].token, adapter: live});
+    }
+    for (uint256 i = 0; i < deployment.priceAdapters.length; ++i) {
+      address token = deployment.priceAdapters[i].args.token;
+      if (ConfigLib.priceAdapterTokenSeenBefore(deployment, i)) continue;
+      if (BpsConfigLib.adapterFor(declared, token) != address(0)) continue;
+      address live = address(bps.getPriceAdapter(token));
+      if (live != address(0)) priced[n++] = BpsConfigLib.PricedToken({token: token, adapter: live});
+    }
+    assembly {
+      mstore(priced, n)
+    }
+  }
+
   /// @notice The `priceAdapters[]` section, rebuilt from chain for every token the record
   ///         or `declared` names (declared order first, then recorded-only tokens).
-  /// @dev Per token, the adapter described is the one the bps verifiers point at, else
-  ///      the recorded one (deployed, not yet registered). A token with neither, or whose
-  ///      adapter is not a type the schema can describe, keeps its declared entry; with no
-  ///      declared entry either it is left out. Each fallback is logged as a NOTE.
+  /// @dev Per token, the adapter described is the one the bps verifiers point at. A token
+  ///      no verifier registers, or whose adapter is not a type the schema can describe,
+  ///      keeps its declared entry; with no declared entry either it is left out. Each
+  ///      fallback is logged as a NOTE.
   function snapshotPriceAdapters(
     Types.Deployment memory deployment,
     Types.PriceAdapterConfig[] memory declared
@@ -263,37 +307,25 @@ contract SnapshotOperator is BaseScript {
     string memory label = vm.toString(token);
     (bool isDeclared, Types.PriceAdapterConfig memory declaredEntry) = _declaredFor(declared, token);
     address live = _registeredAdapter(deployment, token);
-    address recorded = ConfigLib.priceAdapterByToken(deployment, token);
-    address source = live != address(0) ? live : recorded;
 
-    if (source == address(0)) {
-      console2.log(string.concat("  NOTE priceAdapter for ", label, " is declared but not deployed: carried over"));
-      return (isDeclared, declaredEntry); // only a declared token can have neither
-    }
     if (live == address(0)) {
       console2.log(
-        string.concat("  NOTE recorded priceAdapter for ", label, " is not registered on any bps verifier yet")
-      );
-    } else if (recorded != address(0) && recorded != live) {
-      console2.log(
         string.concat(
-          "  NOTE bps verifier prices ",
+          "  NOTE priceAdapter for ",
           label,
-          " with ",
-          vm.toString(live),
-          ", not the recorded ",
-          vm.toString(recorded),
-          ": the registered one is described"
+          " is not registered on any bps verifier: ",
+          isDeclared ? "declared entry carried over" : "left out"
         )
       );
+      return (isDeclared, declaredEntry);
     }
 
-    (bool known, Types.PriceAdapterConfig memory described) = describeAdapter(source);
+    (bool known, Types.PriceAdapterConfig memory described) = describeAdapter(live);
     if (known && described.token == token) return (known, described);
     console2.log(
       string.concat(
         "  NOTE priceAdapter ",
-        vm.toString(source),
+        vm.toString(live),
         " for ",
         label,
         " cannot be described from chain: ",
@@ -345,6 +377,7 @@ contract SnapshotOperator is BaseScript {
     }
     for (uint256 i = 0; i < deployment.priceAdapters.length; ++i) {
       (bool seen,) = _declaredFor(declared, deployment.priceAdapters[i].args.token);
+      if (ConfigLib.priceAdapterTokenSeenBefore(deployment, i)) continue;
       if (!seen) tokens[n++] = deployment.priceAdapters[i].args.token;
     }
     assembly {
@@ -378,8 +411,9 @@ contract SnapshotOperator is BaseScript {
   /// @dev Assembled by hand: vm.serialize* has no array-of-objects form (same approach as
   ///      `ConfigLib.writeDeploymentByPath`). vm.writeJson re-parses the result, so a
   ///      malformed string fails here rather than at the next load.
-  /// @param policies `requireAllTokensPriced` per bps verifier tag; written only on those
-  ///        entries (ValidateConfig rejects the key on a stock verifier).
+  /// @param policies `requireAllTokensPriced` and `pricedTokens` per bps verifier tag;
+  ///        written only on those entries (ValidateConfig rejects the keys on a stock
+  ///        verifier).
   /// @return path The file written.
   function writeSnapshot(
     string memory chainAlias,
@@ -436,16 +470,40 @@ contract SnapshotOperator is BaseScript {
     json = string.concat(json, "]");
   }
 
-  /// @dev `,"requireAllTokensPriced":<bool>` for a bps verifier's tag, else nothing.
+  /// @dev `,"requireAllTokensPriced":<bool>,"pricedTokens":[...]` for a bps verifier's
+  ///      tag, else nothing.
   function _policyJson(
     BpsConfigLib.VerifierBpsPolicy[] memory policies,
     bytes4 tag
   ) private pure returns (string memory) {
     for (uint256 i = 0; i < policies.length; ++i) {
       if (policies[i].versionTag != tag) continue;
-      return string.concat(",\"requireAllTokensPriced\":", policies[i].requireAllTokensPriced ? "true" : "false");
+      return string.concat(
+        ",\"requireAllTokensPriced\":",
+        policies[i].requireAllTokensPriced ? "true" : "false",
+        ",\"pricedTokens\":",
+        _pricedTokensJson(policies[i].pricedTokens)
+      );
     }
     return "";
+  }
+
+  function _pricedTokensJson(
+    BpsConfigLib.PricedToken[] memory priced
+  ) private pure returns (string memory json) {
+    json = "[";
+    for (uint256 i = 0; i < priced.length; ++i) {
+      json = string.concat(
+        json,
+        i == 0 ? "" : ",",
+        "{\"token\":\"",
+        vm.toString(priced[i].token),
+        "\",\"adapter\":\"",
+        vm.toString(priced[i].adapter),
+        "\"}"
+      );
+    }
+    json = string.concat(json, "]");
   }
 
   /// @dev Only the keys the entry's contract takes: the loader rejects any other.

@@ -14,7 +14,7 @@
 #                                 bytes4 versionTag) — one deploy per recorded versionTag
 #    BpsFeeCommitteeVerifier     same constructor; each verifier entry's "contract" picks
 #                                the source (no "contract" = a plain CommitteeVerifier)
-#    WstETHUSD[L2]PriceAdapter   per "contract" in priceAdapters[] — one per recorded token
+#    WstETHUSD[L2]PriceAdapter   per "contract" in priceAdapters[] — every recorded adapter
 #
 #  The record stores each contract's args pre-encoded, so nothing here reconstructs them
 #  and no constructor signature is duplicated from the Chainlink contracts.

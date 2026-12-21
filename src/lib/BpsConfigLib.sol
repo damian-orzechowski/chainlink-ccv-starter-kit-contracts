@@ -3,6 +3,7 @@ pragma solidity 0.8.26;
 
 import {BpsFeeConfig} from "../bps/BpsFeeConfig.sol";
 import {ConfigLib} from "./ConfigLib.sol";
+import {ConfigSchemaLib} from "./ConfigSchemaLib.sol";
 import {Types} from "./Types.sol";
 import {Vm} from "forge-std/Vm.sol";
 
@@ -13,10 +14,14 @@ import {Vm} from "forge-std/Vm.sol";
 ///             SOURCE verifier applies for the lane's destination (setFeeConfig).
 ///           - `requireAllTokensPriced`, an optional bool on a verifier entry in
 ///             config/operator/chains/<alias>.json (setRequireAllTokensPriced).
-///         The price adapters themselves are deploy records (ConfigLib.priceAdapters).
-/// @dev Both keys are optional and the standard loaders never read them. Absent means
-///      the contract's default: fee policy disabled (all zero), requireAllTokensPriced
-///      false. That is also what DriftCheck expects on-chain when the key is absent.
+///           - `pricedTokens`, an optional list on the same verifier entry: each token
+///             that verifier prices and the adapter it uses (setPriceAdapters).
+///         What an adapter is built from is declared apart, in the chain's
+///         `priceAdapters[]`, and where it was deployed is recorded by the deploy script.
+/// @dev All three keys are optional and the standard loaders never read them. Absent
+///      means the contract's default: fee policy disabled (all zero),
+///      requireAllTokensPriced false, no adapter registered. That is also what DriftCheck
+///      expects on-chain when the key is absent.
 library BpsConfigLib {
   Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
@@ -34,10 +39,17 @@ library BpsConfigLib {
     BpsFeeConfig fee; // all zero when the lane declares no bpsFeeConfig
   }
 
+  /// @dev One token a verifier prices, and the IPriceAdapter it uses for it.
+  struct PricedToken {
+    address token;
+    address adapter;
+  }
+
   /// @dev One verifier entry's bps posture.
   struct VerifierBpsPolicy {
     bytes4 versionTag;
     bool requireAllTokensPriced;
+    PricedToken[] pricedTokens; // tokens unique per verifier
   }
 
   // --------------------------------------------------------------------------
@@ -66,7 +78,7 @@ library BpsConfigLib {
     entry.fee = _parseFeeConfig(vm.readFile(path), path);
   }
 
-  /// @dev Strict when present: all four keys, nothing else, each a uint16, and the same
+  /// @dev Strict when present: all four keys, each a uint16, and the same
   ///      bounds setFeeConfig enforces, so a bad policy fails at load, not on-chain.
   function _parseFeeConfig(
     string memory json,
@@ -75,20 +87,6 @@ library BpsConfigLib {
     string memory key = ".bpsFeeConfig";
     if (!vm.keyExistsJson(json, key)) return fee;
 
-    string[] memory keys = vm.parseJsonKeys(json, key);
-    for (uint256 i = 0; i < keys.length; ++i) {
-      string memory k = keys[i];
-      require(
-        _eq(k, "enabled") || _eq(k, "feeBps") || _eq(k, "minFeeUSDCents") || _eq(k, "capUSDCents"),
-        string.concat(
-          "BpsConfigLib: bpsFeeConfig in ",
-          path,
-          " has unknown key '",
-          k,
-          "' - keys are enabled, feeBps, minFeeUSDCents, capUSDCents"
-        )
-      );
-    }
     fee.enabled = vm.parseJsonBool(json, _required(json, key, "enabled", path));
     fee.feeBps = _toUint16(vm.parseJsonUint(json, _required(json, key, "feeBps", path)), "feeBps", path);
     fee.minFeeUSDCents =
@@ -128,7 +126,7 @@ library BpsConfigLib {
   }
 
   // --------------------------------------------------------------------------
-  //  operator: verifiers[].requireAllTokensPriced
+  //  operator: verifiers[].requireAllTokensPriced, verifiers[].pricedTokens
   // --------------------------------------------------------------------------
 
   /// @notice Each verifier entry's bps posture; empty when the chain has no operator file.
@@ -151,7 +149,60 @@ library BpsConfigLib {
       policies[i].versionTag = operator.verifiers[i].versionTag;
       string memory key = string.concat(".verifiers[", vm.toString(i), "].requireAllTokensPriced");
       if (vm.keyExistsJson(json, key)) policies[i].requireAllTokensPriced = vm.parseJsonBool(json, key);
+      policies[i].pricedTokens = _parsePricedTokens(json, string.concat(".verifiers[", vm.toString(i), "]"), path);
     }
+  }
+
+  /// @dev Strict when present: each entry has a non-zero token and adapter,
+  ///      and a token appears once per verifier.
+  function _parsePricedTokens(
+    string memory json,
+    string memory verifierKey,
+    string memory path
+  ) private view returns (PricedToken[] memory priced) {
+    uint256 count = ConfigSchemaLib.arrayLength(json, string.concat(verifierKey, ".pricedTokens"), path);
+    priced = new PricedToken[](count);
+    for (uint256 i = 0; i < count; ++i) {
+      string memory key = _pricedTokenKey(verifierKey, i);
+      priced[i].token = vm.parseJsonAddress(json, _required(json, key, "token", path));
+      priced[i].adapter = vm.parseJsonAddress(json, _required(json, key, "adapter", path));
+      require(priced[i].token != address(0), string.concat("BpsConfigLib: zero token in ", key, " in ", path));
+      require(priced[i].adapter != address(0), string.concat("BpsConfigLib: zero adapter in ", key, " in ", path));
+      for (uint256 j = 0; j < i; ++j) {
+        require(
+          priced[j].token != priced[i].token,
+          string.concat("BpsConfigLib: duplicate pricedTokens token ", vm.toString(priced[i].token), " in ", path)
+        );
+      }
+    }
+  }
+
+  function _pricedTokenKey(
+    string memory verifierKey,
+    uint256 index
+  ) private pure returns (string memory) {
+    return string.concat(verifierKey, ".pricedTokens[", vm.toString(index), "]");
+  }
+
+  /// @notice The declared pricedTokens for `tag`; empty when not declared.
+  function pricedTokensFor(
+    VerifierBpsPolicy[] memory policies,
+    bytes4 tag
+  ) internal pure returns (PricedToken[] memory priced) {
+    for (uint256 i = 0; i < policies.length; ++i) {
+      if (policies[i].versionTag == tag) return policies[i].pricedTokens;
+    }
+  }
+
+  /// @notice The adapter `priced` names for `token`; zero when it does not list the token.
+  function adapterFor(
+    PricedToken[] memory priced,
+    address token
+  ) internal pure returns (address) {
+    for (uint256 i = 0; i < priced.length; ++i) {
+      if (priced[i].token == token) return priced[i].adapter;
+    }
+    return address(0);
   }
 
   /// @notice The declared requireAllTokensPriced for `tag`; false when not declared.
@@ -204,14 +255,13 @@ library BpsConfigLib {
     ConfigLib.verifierByTag(deployment, tag);
   }
 
-  /// @notice Reverts when bps settings are declared for a tag this chain records as a
+  /// @notice Reverts when bps settings are declared for a tag `deployment` records as a
   ///         stock CommitteeVerifier. An unrecorded tag passes: it may not be deployed yet.
   function requireBpsTargetIfDeclared(
-    string memory aliasName,
+    Types.Deployment memory deployment,
     bytes4 tag,
     string memory context
-  ) internal view {
-    Types.Deployment memory deployment = ConfigLib.readDeploymentOrEmpty(aliasName);
+  ) internal pure {
     for (uint256 i = 0; i < deployment.verifiers.length; ++i) {
       if (deployment.verifiers[i].versionTag != tag || isBpsVerifier(deployment.verifiers[i])) continue;
       revert(
@@ -220,9 +270,47 @@ library BpsConfigLib {
           " declares bps settings for tag ",
           ConfigLib.tagToString(tag),
           ", but ",
-          ConfigLib.deploymentPath(aliasName),
+          ConfigLib.deploymentPath(deployment.aliasName),
           " records that verifier as ",
           ConfigLib.verifierContractName(deployment.verifiers[i].contractName)
+        )
+      );
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  //  deployment record: a pricedTokens adapter address must be in it
+  // --------------------------------------------------------------------------
+
+  /// @notice True when the deployment record has the address `adapter`, recorded for `token`.
+  function isRecordedAdapter(
+    Types.Deployment memory deployment,
+    address token,
+    address adapter
+  ) internal pure returns (bool) {
+    for (uint256 i = 0; i < deployment.priceAdapters.length; ++i) {
+      if (deployment.priceAdapters[i].addr == adapter && deployment.priceAdapters[i].args.token == token) return true;
+    }
+    return false;
+  }
+
+  /// @notice Requires each declared adapter address to be in the deployment record, recorded for
+  ///         the same token.
+  function requireRecordedAdapters(
+    Types.Deployment memory deployment,
+    PricedToken[] memory priced
+  ) internal pure {
+    for (uint256 i = 0; i < priced.length; ++i) {
+      require(
+        isRecordedAdapter(deployment, priced[i].token, priced[i].adapter),
+        string.concat(
+          "BpsConfigLib: pricedTokens adapter ",
+          vm.toString(priced[i].adapter),
+          " is not recorded for token ",
+          vm.toString(priced[i].token),
+          " in ",
+          ConfigLib.deploymentPath(deployment.aliasName),
+          " priceAdapters[] - list an adapter make deploy-price-adapter recorded for that token"
         )
       );
     }

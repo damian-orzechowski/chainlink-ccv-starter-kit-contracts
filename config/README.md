@@ -12,9 +12,14 @@ Each file has exactly one writer:
 | `operator/lanes/` | directed lane | per-lane config: `versionTag` (which verifier serves the lane), `remoteChainConfig` (fee, gas, payload size, optional router override), allowlist | the operator |
 | `deployments/`  | chain         | the record of deployed artifacts and their constructor args | the deploy scripts |
 
-Files starting with `_template` document the full schema; files ending in `.example.json`
+Files starting with `_template` show each file's layout, not every optional key; files ending in `.example.json`
 are illustrative. Real files are named by the chain alias (`sepolia.json`) or lane
 (`sepolia-to-base_sepolia.json`).
+
+Each file is checked when it loads. A key that `src/lib/ConfigSchemaLib.sol` does not list
+for its object fails the load, and so does a list written as anything but a JSON array. A
+misspelt optional key (`routr`, `bpsFeeConfg`) is therefore an error, not an absent key that
+takes its default.
 
 ## Fork the kit before you start
 
@@ -181,6 +186,15 @@ setting pushed on-chain.
       // `make apply-bps-config`. true: getFee reverts for a transferred token with no
       // registered adapter (or a reverting one). Absent = false: such a token counts as zero.
       // "requireAllTokensPriced": false
+
+      // OPTIONAL, BpsFeeCommitteeVerifier only -> setPriceAdapters, applied by
+      // `make apply-bps-config`: each token this verifier prices and the IPriceAdapter it
+      // uses (the address `make deploy-price-adapter` logs and records). Tokens unique per
+      // verifier, both addresses non-zero. Absent = no adapter registered. To stop pricing
+      // a token, delete its entry, then `make remove-price-adapter`.
+      // The adapter address must be in config/deployments/<alias>.json, recorded for the
+      // same token. Otherwise validate-config fails and apply-bps-config reverts.
+      // "pricedTokens": [{ "token": "0x...", "adapter": "0x..." }]
     }
   ],
   "resolver": {
@@ -199,9 +213,11 @@ setting pushed on-chain.
                                         // Applied by ApplyFactoryAllowlistUpdates.
     }
   },
-  // OPTIONAL: price adapters for a BpsFeeCommitteeVerifier, one per token (unique).
+  // OPTIONAL: price adapters to DEPLOY on this chain, one per token (unique).
   // Constructor arguments of an ownerless, immutable contract: DeployPriceAdapter reads
   // the entry for its TOKEN argument. Keys depend on "contract"; any other key is rejected.
+  // Declaring one here registers it nowhere: a verifier uses an adapter only when its
+  // own "pricedTokens" names it.
   "priceAdapters": [
     {
       "contract": "WstETHUSDPriceAdapter",     // Ethereum: one direct wstETH/USD feed
@@ -324,7 +340,7 @@ wrong before anything referenced it — never while it carries traffic).
       "encodedArgs": "0x..."       // abi.encode(dynamicConfig, storageLocations, rmn, versionTag)
     }
   ],
-  "priceAdapters": [               // written by DeployPriceAdapter, one entry per token
+  "priceAdapters": [               // written by DeployPriceAdapter: every adapter deployed
     {
       "contract": "WstETHUSDL2PriceAdapter",
       "address":  "0x...",

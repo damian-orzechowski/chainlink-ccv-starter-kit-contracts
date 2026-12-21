@@ -5,24 +5,21 @@ import {RemovePriceAdapter} from "../../script/configure/RemovePriceAdapter.s.so
 import {BpsFeeCommitteeVerifier} from "../../src/bps/BpsFeeCommitteeVerifier.sol";
 import {BaseScript} from "../../src/lib/BaseScript.sol";
 import {BpsConfigLib} from "../../src/lib/BpsConfigLib.sol";
-import {Types} from "../../src/lib/Types.sol";
 import {IPriceAdapter} from "../../src/price-adapters/IPriceAdapter.sol";
 import {MockPriceAdapter} from "../mocks/MockPriceAdapter.sol";
 import {CommitteeVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/CommitteeVerifier.sol";
 import {Test} from "forge-std/Test.sol";
 
-/// @notice RemovePriceAdapter's call builder and record rules against two real
-///         BpsFeeCommitteeVerifiers (owned by this test) beside a stock CommitteeVerifier.
+/// @notice RemovePriceAdapter's call builder and config-first rule against two real
+///         BpsFeeCommitteeVerifiers (owned by this test).
 contract RemovePriceAdapterTest is Test {
   string internal constant ALIAS = "local_chain";
-  bytes4 internal constant STOCK_TAG = 0x00010001;
   bytes4 internal constant TAG = 0x00020001;
   bytes4 internal constant TAG_2 = 0x00020002;
   address internal constant TOKEN = address(0x7001);
   address internal constant OTHER_TOKEN = address(0x7002);
 
   RemovePriceAdapter internal script;
-  CommitteeVerifier internal stock;
   BpsFeeCommitteeVerifier internal bps;
   BpsFeeCommitteeVerifier internal bps2;
   MockPriceAdapter internal adapter;
@@ -30,13 +27,12 @@ contract RemovePriceAdapterTest is Test {
 
   function setUp() public {
     script = new RemovePriceAdapter();
-    stock = new CommitteeVerifier(_dynamicConfig(), _locations(), address(0xdEaD), STOCK_TAG);
     bps = new BpsFeeCommitteeVerifier(_dynamicConfig(), _locations(), address(0xdEaD), TAG);
     bps2 = new BpsFeeCommitteeVerifier(_dynamicConfig(), _locations(), address(0xdEaD), TAG_2);
     adapter = new MockPriceAdapter(TOKEN, 400_000);
     otherAdapter = new MockPriceAdapter(OTHER_TOKEN, 100);
 
-    // As apply-bps-config leaves it: every recorded adapter on every bps verifier.
+    // As apply-bps-config leaves two verifiers that both price both tokens.
     bps.setPriceAdapter(TOKEN, adapter);
     bps.setPriceAdapter(OTHER_TOKEN, otherAdapter);
     bps2.setPriceAdapter(TOKEN, adapter);
@@ -47,39 +43,29 @@ contract RemovePriceAdapterTest is Test {
   //  callsFor
   // ===========================================================================
 
-  function test_callsFor_unregistersOnEveryBpsVerifier() public view {
-    BaseScript.Call[] memory calls = script.callsFor(_deployment(), TOKEN, false);
+  function test_callsFor_unregistersOnThatVerifier() public view {
+    BaseScript.Call[] memory calls = script.callsFor(address(bps), TOKEN, false);
 
-    assertEq(calls.length, 2, "both bps verifiers; the stock one has no adapters");
+    assertEq(calls.length, 1);
     assertEq(calls[0].to, address(bps));
-    assertEq(calls[1].to, address(bps2));
-    bytes memory expected = abi.encodeCall(BpsFeeCommitteeVerifier.setPriceAdapter, (TOKEN, IPriceAdapter(address(0))));
-    assertEq(calls[0].data, expected);
-    assertEq(calls[1].data, expected);
+    assertEq(calls[0].data, abi.encodeCall(BpsFeeCommitteeVerifier.setPriceAdapter, (TOKEN, IPriceAdapter(address(0)))));
   }
 
-  function test_callsFor_appliedCallsUnregisterOnlyThatToken() public {
-    _execute(script.callsFor(_deployment(), TOKEN, false));
+  function test_callsFor_appliedCallUnregistersOnlyThatTokenOnThatVerifier() public {
+    _execute(script.callsFor(address(bps), TOKEN, false));
 
     assertEq(address(bps.getPriceAdapter(TOKEN)), address(0));
-    assertEq(address(bps2.getPriceAdapter(TOKEN)), address(0));
     assertEq(address(bps.getPriceAdapter(OTHER_TOKEN)), address(otherAdapter), "other tokens untouched");
-    assertEq(script.callsFor(_deployment(), TOKEN, false).length, 0, "re-run stages nothing");
-  }
-
-  function test_callsFor_skipsAVerifierAlreadyWithout() public {
-    bps.setPriceAdapter(TOKEN, IPriceAdapter(address(0)));
-    BaseScript.Call[] memory calls = script.callsFor(_deployment(), TOKEN, false);
-    assertEq(calls.length, 1);
-    assertEq(calls[0].to, address(bps2));
+    assertEq(address(bps2.getPriceAdapter(TOKEN)), address(adapter), "other verifiers untouched");
+    assertEq(script.callsFor(address(bps), TOKEN, false).length, 0, "re-run stages nothing");
   }
 
   function test_callsFor_refusesUnderRequireAllTokensPriced() public {
-    bps2.setRequireAllTokensPriced(true);
+    bps.setRequireAllTokensPriced(true);
     vm.expectRevert(
       bytes(
         string.concat(
-          "RemovePriceAdapter: verifier 0x00020002 has requireAllTokensPriced on - unregistering ",
+          "RemovePriceAdapter: the verifier has requireAllTokensPriced on - unregistering ",
           vm.toString(TOKEN),
           " makes getFee revert for every message carrying it; set ALLOW_UNPRICED=true to proceed anyway"
         )
@@ -87,112 +73,63 @@ contract RemovePriceAdapterTest is Test {
     );
     // the expected revert is the assertion; the call returns no value
     // forge-lint: disable-next-line(unused-return)
-    script.callsFor(_deployment(), TOKEN, false);
+    script.callsFor(address(bps), TOKEN, false);
   }
 
   function test_callsFor_allowUnpricedOverridesTheRefusal() public {
-    bps2.setRequireAllTokensPriced(true);
-    assertEq(script.callsFor(_deployment(), TOKEN, true).length, 2);
+    bps.setRequireAllTokensPriced(true);
+    assertEq(script.callsFor(address(bps), TOKEN, true).length, 1);
   }
 
   /// @dev Nothing to unregister means nothing to refuse, even under strict pricing.
   function test_callsFor_strictVerifierWithoutTheTokenIsFine() public {
-    bps2.setPriceAdapter(TOKEN, IPriceAdapter(address(0)));
-    bps2.setRequireAllTokensPriced(true);
-    assertEq(script.callsFor(_deployment(), TOKEN, false).length, 1);
+    bps.setPriceAdapter(TOKEN, IPriceAdapter(address(0)));
+    bps.setRequireAllTokensPriced(true);
+    assertEq(script.callsFor(address(bps), TOKEN, false).length, 0);
   }
 
   // ===========================================================================
   //  config first
   // ===========================================================================
 
-  function test_requireUndeclared_refusesWhileDeclared() public {
-    Types.OperatorConfig memory op;
-    op.priceAdapters = new Types.PriceAdapterConfig[](1);
-    op.priceAdapters[0].token = TOKEN;
+  function test_requireUndeclared_refusesWhileListed() public {
     vm.expectRevert(
       bytes(
         string.concat(
-          "RemovePriceAdapter: config/operator/chains/local_chain.json still declares a priceAdapters entry for token ",
+          "RemovePriceAdapter: config/operator/chains/local_chain.json still lists token ",
           vm.toString(TOKEN),
-          " - delete it first (config is the intent this script applies)"
+          " in pricedTokens of verifier 0x00020001 - delete it first (config is the intent this script applies)"
         )
       )
     );
-    script.requireUndeclared(op, ALIAS, TOKEN);
+    script.requireUndeclared(_policies(TOKEN, OTHER_TOKEN), ALIAS, TAG, TOKEN);
   }
 
   function test_requireUndeclared_passesOnceDeleted() public view {
-    Types.OperatorConfig memory op;
-    op.priceAdapters = new Types.PriceAdapterConfig[](1);
-    op.priceAdapters[0].token = OTHER_TOKEN;
-    script.requireUndeclared(op, ALIAS, TOKEN);
+    script.requireUndeclared(_policies(OTHER_TOKEN, OTHER_TOKEN), ALIAS, TAG, TOKEN);
   }
 
-  // ===========================================================================
-  //  the record follows the chain
-  // ===========================================================================
-
-  /// @dev SAFE mode: the batch is written, not executed, so the record must stay.
-  function test_shouldDropRecord_falseWhileAnyVerifierStillPoints() public {
-    assertFalse(script.shouldDropRecord(_deployment(), TOKEN), "both still registered");
-    bps.setPriceAdapter(TOKEN, IPriceAdapter(address(0)));
-    assertFalse(script.shouldDropRecord(_deployment(), TOKEN), "bps2 still registered");
-  }
-
-  /// @dev EOA mode (or the re-run after the Safe executed).
-  function test_shouldDropRecord_trueOnceUnregisteredEverywhere() public {
-    _execute(script.callsFor(_deployment(), TOKEN, false));
-    assertTrue(script.shouldDropRecord(_deployment(), TOKEN));
-  }
-
-  function test_shouldDropRecord_falseWithNoRecordEntry() public {
-    _execute(script.callsFor(_deployment(), TOKEN, false));
-    Types.Deployment memory d = _deployment();
-    d.priceAdapters = new Types.PriceAdapterDeployment[](0);
-    assertFalse(script.shouldDropRecord(d, TOKEN));
-  }
-
-  function test_withoutAdapter_dropsOnlyThatTokenAndKeepsOrder() public view {
-    Types.Deployment memory d = _deployment();
-    d.priceAdapters = new Types.PriceAdapterDeployment[](3);
-    d.priceAdapters[0] = _record(OTHER_TOKEN, address(otherAdapter));
-    d.priceAdapters[1] = _record(TOKEN, address(adapter));
-    d.priceAdapters[2] = _record(address(0x7003), address(0xA3));
-
-    Types.Deployment memory after_ = script.withoutAdapter(d, TOKEN);
-    assertEq(after_.priceAdapters.length, 2);
-    assertEq(after_.priceAdapters[0].args.token, OTHER_TOKEN);
-    assertEq(after_.priceAdapters[1].args.token, address(0x7003));
-    assertEq(after_.verifiers.length, 3, "everything else kept");
+  /// @dev Another verifier still pricing the token does not block this one.
+  function test_requireUndeclared_ignoresOtherVerifiers() public view {
+    script.requireUndeclared(_policies(OTHER_TOKEN, TOKEN), ALIAS, TAG, TOKEN);
   }
 
   // ===========================================================================
   //  helpers
   // ===========================================================================
 
-  function _deployment() internal view returns (Types.Deployment memory d) {
-    d.aliasName = ALIAS;
-    d.verifiers = new Types.VerifierDeployment[](3);
-    d.verifiers[0].versionTag = STOCK_TAG;
-    d.verifiers[0].addr = address(stock);
-    d.verifiers[1].versionTag = TAG;
-    d.verifiers[1].addr = address(bps);
-    d.verifiers[1].contractName = BpsConfigLib.BPS_VERIFIER_CONTRACT;
-    d.verifiers[2].versionTag = TAG_2;
-    d.verifiers[2].addr = address(bps2);
-    d.verifiers[2].contractName = BpsConfigLib.BPS_VERIFIER_CONTRACT;
-    d.priceAdapters = new Types.PriceAdapterDeployment[](2);
-    d.priceAdapters[0] = _record(TOKEN, address(adapter));
-    d.priceAdapters[1] = _record(OTHER_TOKEN, address(otherAdapter));
-  }
-
-  function _record(
-    address token,
-    address addr
-  ) internal pure returns (Types.PriceAdapterDeployment memory r) {
-    r.addr = addr;
-    r.args.token = token;
+  /// @dev One priced token per verifier entry: `first` under TAG, `second` under TAG_2.
+  function _policies(
+    address first,
+    address second
+  ) internal pure returns (BpsConfigLib.VerifierBpsPolicy[] memory policies) {
+    policies = new BpsConfigLib.VerifierBpsPolicy[](2);
+    policies[0].versionTag = TAG;
+    policies[0].pricedTokens = new BpsConfigLib.PricedToken[](1);
+    policies[0].pricedTokens[0] = BpsConfigLib.PricedToken({token: first, adapter: address(0xA1)});
+    policies[1].versionTag = TAG_2;
+    policies[1].pricedTokens = new BpsConfigLib.PricedToken[](1);
+    policies[1].pricedTokens[0] = BpsConfigLib.PricedToken({token: second, adapter: address(0xA2)});
   }
 
   function _execute(

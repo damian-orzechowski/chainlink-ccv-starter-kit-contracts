@@ -77,13 +77,20 @@ contract SnapshotOperatorBpsTest is CommitteeVerifierSetup {
     _assertL2(op.priceAdapters[1]);
   }
 
-  /// @dev Deployed by deploy-price-adapter but apply-bps-config not yet run: the
-  ///      record's adapter is still the declaration to keep.
-  function test_snapshot_describesARecordedButUnregisteredAdapter() public view {
+  /// @dev Recorded but registered on no verifier and not declared: left out.
+  function test_snapshot_leavesOutARecordedButUnregisteredAdapter() public view {
     Types.OperatorConfig memory op = script.snapshot(_deployment());
-    assertEq(op.priceAdapters.length, 2);
-    _assertL1(op.priceAdapters[0], L1_STALENESS);
-    _assertL2(op.priceAdapters[1]);
+    assertEq(op.priceAdapters.length, 0);
+  }
+
+  /// @dev Recorded and declared but registered on no verifier: the declared entry is kept.
+  function test_snapshot_carriesOverADeclaredButUnregisteredAdapter() public view {
+    Types.PriceAdapterConfig[] memory declared = new Types.PriceAdapterConfig[](1);
+    declared[0] = _l1Config(l1Token, 1234);
+    Types.OperatorConfig memory op = script.snapshot(_deployment(), declared);
+
+    assertEq(op.priceAdapters.length, 1);
+    assertEq(op.priceAdapters[0].usdMaxStaleness, 1234, "the declared entry, verbatim");
   }
 
   /// @dev Declared, deploy-price-adapter not yet run: nothing on chain to read, and
@@ -111,7 +118,8 @@ contract SnapshotOperatorBpsTest is CommitteeVerifierSetup {
   }
 
   /// @dev Declared tokens keep their order; recorded-only tokens follow.
-  function test_snapshot_ordersDeclaredTokensFirst() public view {
+  function test_snapshot_ordersDeclaredTokensFirst() public {
+    bps.setPriceAdapter(l1Token, l1Adapter);
     Types.PriceAdapterConfig[] memory declared = new Types.PriceAdapterConfig[](1);
     declared[0] = _l2Config(l2Token);
     Types.OperatorConfig memory op = script.snapshot(_deployment(), declared);
@@ -173,6 +181,48 @@ contract SnapshotOperatorBpsTest is CommitteeVerifierSetup {
   }
 
   // ===========================================================================
+  //  pricedTokens
+  // ===========================================================================
+
+  /// @dev Use is read from the verifier, not the record: l2Token is recorded but unregistered.
+  function test_snapshotBpsPolicies_listsOnlyRegisteredTokensWithTheirAdapter() public {
+    bps.setPriceAdapter(l1Token, l1Adapter);
+    BpsConfigLib.VerifierBpsPolicy[] memory policies = script.snapshotBpsPolicies(_deployment());
+
+    assertEq(policies[0].pricedTokens.length, 1);
+    assertEq(policies[0].pricedTokens[0].token, l1Token);
+    assertEq(policies[0].pricedTokens[0].adapter, address(l1Adapter));
+  }
+
+  /// @dev A token only the operator file lists (no record) is still looked up, and the
+  ///      registered adapter wins over the declared address.
+  function test_snapshotBpsPolicies_readsATokenOnlyTheOperatorFileLists() public {
+    bps.setPriceAdapter(l1Token, l1Adapter);
+    BpsConfigLib.VerifierBpsPolicy[] memory declared = new BpsConfigLib.VerifierBpsPolicy[](1);
+    declared[0].versionTag = BPS_TAG;
+    declared[0].pricedTokens = new BpsConfigLib.PricedToken[](1);
+    declared[0].pricedTokens[0] = BpsConfigLib.PricedToken({token: l1Token, adapter: address(0xDEAD)});
+
+    BpsConfigLib.VerifierBpsPolicy[] memory policies =
+      script.snapshotBpsPolicies(_deploymentWithoutRecordedAdapters(), declared);
+    assertEq(policies[0].pricedTokens.length, 1);
+    assertEq(policies[0].pricedTokens[0].adapter, address(l1Adapter));
+  }
+
+  /// @dev The record lists two adapters for l1Token; the token is asked about once.
+  function test_snapshot_tokenRecordedTwiceIsListedOnce() public {
+    bps.setPriceAdapter(l1Token, l1Adapter);
+    Types.Deployment memory deployment = _deployment();
+    Types.PriceAdapterDeployment memory second;
+    second.addr = address(0xB1);
+    second.args = _l1Config(l1Token, 7200);
+    deployment.priceAdapters[1] = second;
+
+    assertEq(script.snapshotBpsPolicies(deployment)[0].pricedTokens.length, 1);
+    assertEq(script.snapshot(deployment).priceAdapters.length, 1);
+  }
+
+  // ===========================================================================
   //  written file
   // ===========================================================================
 
@@ -193,10 +243,16 @@ contract SnapshotOperatorBpsTest is CommitteeVerifierSetup {
 
     BpsConfigLib.VerifierBpsPolicy[] memory policies = BpsConfigLib.readVerifierPoliciesByPath(path);
     assertTrue(BpsConfigLib.requireAllTokensPricedFor(policies, BPS_TAG), "bps verifier's flag");
+    BpsConfigLib.PricedToken[] memory priced = BpsConfigLib.pricedTokensFor(policies, BPS_TAG);
+    assertEq(priced.length, 2, "bps verifier's pricedTokens");
+    assertEq(BpsConfigLib.adapterFor(priced, l1Token), address(l1Adapter));
+    assertEq(BpsConfigLib.adapterFor(priced, l2Token), address(l2Adapter));
 
     string memory json = vm.readFile(path);
     assertFalse(vm.keyExistsJson(json, ".verifiers[0].requireAllTokensPriced"), "not written on a stock verifier");
+    assertFalse(vm.keyExistsJson(json, ".verifiers[0].pricedTokens"), "not written on a stock verifier");
     assertTrue(vm.keyExistsJson(json, ".verifiers[1].requireAllTokensPriced"), "written on the bps verifier");
+    assertTrue(vm.keyExistsJson(json, ".verifiers[1].pricedTokens"), "written on the bps verifier");
   }
 
   /// @dev A false flag is written too: the snapshot states the bps verifier's posture.

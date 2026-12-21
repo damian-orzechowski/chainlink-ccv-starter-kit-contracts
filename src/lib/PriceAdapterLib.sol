@@ -10,12 +10,10 @@ import {Vm} from "forge-std/Vm.sol";
 
 /// @title PriceAdapterLib
 /// @notice Price adapters are ownerless and immutable: their constructor arguments are
-///         their whole configuration. That makes three copies of the same values that
-///         must agree - declared (`config/operator/chains/<alias>.json`), recorded
-///         (`config/deployments/<alias>.json`) and on-chain (the adapter's immutables) -
-///         and nothing on-chain can bring a stale copy back into line.
-/// @dev Shared by ValidateConfig (declared vs recorded), DriftCheck (recorded vs
-///      on-chain) and SnapshotOperator (on-chain back into the declared schema).
+///         their whole configuration. Reads those arguments back from an adapter's
+///         immutables and compares two sets of them field by field.
+/// @dev Shared by DriftCheck (recorded in `config/deployments/<alias>.json` vs on-chain)
+///      and SnapshotOperator (on-chain back into the operator schema).
 library PriceAdapterLib {
   Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
@@ -75,71 +73,6 @@ library PriceAdapterLib {
     }
   }
 
-  /// @notice Declared vs recorded, for every token either side names. Returns "" when
-  ///         they agree, else one message naming each disagreement and the fix.
-  /// @dev A declared token with no record is fine (not deployed yet). A recorded token
-  ///      that is no longer declared, or declared with other values, means the operator
-  ///      file stopped describing what is deployed: until a replacement adapter is
-  ///      deployed (`ALLOW_ADAPTER_REPLACE=true`), the edit has no effect on chain.
-  function declaredVsRecordedError(
-    Types.PriceAdapterConfig[] memory declared,
-    Types.Deployment memory deployment
-  ) internal pure returns (string memory err) {
-    string memory recordPath = ConfigLib.deploymentPath(deployment.aliasName);
-    for (uint256 i = 0; i < deployment.priceAdapters.length; ++i) {
-      Types.PriceAdapterDeployment memory recorded = deployment.priceAdapters[i];
-      string memory subject = string.concat("priceAdapters entry for token ", vm.toString(recorded.args.token));
-      (bool found, Types.PriceAdapterConfig memory entry) = _declaredFor(declared, recorded.args.token);
-      if (!found) {
-        err = _append(
-          err,
-          string.concat(
-            subject,
-            " is missing, but ",
-            recordPath,
-            " records adapter ",
-            vm.toString(recorded.addr),
-            " for it - to retire the adapter run make remove-price-adapter CHAIN=",
-            deployment.aliasName,
-            " TOKEN=",
-            vm.toString(recorded.args.token),
-            "; otherwise restore the entry (make snapshot rebuilds it from chain)"
-          )
-        );
-        continue;
-      }
-      string[] memory fields = diff(entry, recorded.args);
-      if (fields.length == 0) continue;
-      err = _append(
-        err,
-        string.concat(
-          subject,
-          " differs from adapter ",
-          vm.toString(recorded.addr),
-          " recorded in ",
-          recordPath,
-          " (declared != recorded): ",
-          _join(fields),
-          " - adapters are immutable: restore the recorded values, or deploy a replacement with make deploy-price-adapter CHAIN=",
-          deployment.aliasName,
-          " TOKEN=",
-          vm.toString(recorded.args.token),
-          " ALLOW_ADAPTER_REPLACE=true"
-        )
-      );
-    }
-  }
-
-  function _declaredFor(
-    Types.PriceAdapterConfig[] memory declared,
-    address token
-  ) private pure returns (bool found, Types.PriceAdapterConfig memory entry) {
-    for (uint256 i = 0; i < declared.length; ++i) {
-      found = declared[i].token == token;
-      if (found) return (found, declared[i]);
-    }
-  }
-
   function _address(
     string[] memory lines,
     uint256 n,
@@ -162,20 +95,5 @@ library PriceAdapterLib {
     if (expected == actual) return n;
     lines[n] = string.concat(field, " ", vm.toString(expected), " != ", vm.toString(actual));
     return n + 1;
-  }
-
-  function _join(
-    string[] memory parts
-  ) private pure returns (string memory out) {
-    for (uint256 i = 0; i < parts.length; ++i) {
-      out = string.concat(out, i == 0 ? "" : ", ", parts[i]);
-    }
-  }
-
-  function _append(
-    string memory err,
-    string memory next
-  ) private pure returns (string memory) {
-    return bytes(err).length == 0 ? next : string.concat(err, "; ", next);
   }
 }
