@@ -60,7 +60,7 @@ without moving the resolver. The ordering is load-bearing:
    Edit the existing file in place: a copy under a new name is a second file for the same
    direction, which validation and the configure scripts reject.
 5. Switch the **outbound** implementation on the source (`ApplyOutboundImplementationUpdates`) — cutover last.
-6. Retire the old inbound mapping **only after in-flight messages drain** (stage `{tag, address(0)}`, delete the deployment record entry).
+6. Retire the old inbound mapping **only after in-flight messages drain** (stage `{tag, address(0)}`, delete the deployment record entry and the tag's `verifiers[]` entry in the operator file).
    Before deleting the record entry, revoke the old verifier's committees on each destination
    (`REMOVE_UNDECLARED_SIGNATURE_CONFIGS=true make apply-signature-configs CHAIN=… TAG=<old>`).
    Until then `make drift` reports them as `signature config for a source selector no lane

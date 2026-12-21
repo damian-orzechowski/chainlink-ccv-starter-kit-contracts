@@ -13,6 +13,9 @@ A run that does not broadcast writes no deployment record — it stops at
 submitting anything, so this is what keeps a simulated address out of
 `config/deployments/`.
 
+Until the factory, the resolver and every declared verifier are deployed and every lane is
+configured, `make drift` on the chain exits 1 (see [drift check](governance.md#drift-check)).
+
 **Before `deploy-verifier`**, ensure:
 
 1. The tag is listed in `config/operator.json`.

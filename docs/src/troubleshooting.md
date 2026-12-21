@@ -55,6 +55,8 @@ are always **0** clean, **1** finding, **2** could not run.
 | parity fails on `versionTag` | lane tag ≠ recorded verifier on one chain | deploy verifier with that tag on both chains, or fix the lane file |
 | signer sets never checked on a chain | chain is only ever a lane *source* | signer config lives on the destination — run drift on the dest chain too |
 | drift: `signature config for a source selector no lane declares` | a committee is still live on that verifier for a lane that was retired or repinned to another tag | `REMOVE_UNDECLARED_SIGNATURE_CONFIGS=true make apply-signature-configs CHAIN=… TAG=…`; during a verifier rotation, expected until the old verifier drains |
+| drift: `is NOT RECORDED` | the operator file declares a factory, a resolver or a `verifiers[]` tag that `config/deployments/<alias>.json` does not carry, so drift has nothing to compare for it | deploy it (`make bootstrap-factory`, `deploy-resolver`, `deploy-verifier` or `deploy-bps-verifier`), restore the record entry, or delete the `verifiers[]` entry; on a chain still being set up, expected until every declared contract is deployed |
+| drift: `has NO SIGNATURE CONFIG on-chain` or `has NO REMOTE CHAIN CONFIG on-chain` | this chain's verifier holds no config for the lane (never applied, or removed); zeros in the lane file do not match it | `make apply-signature-configs` on the destination chain, `make apply-remote-config` on the source chain; on a chain still being set up, expected until every lane is configured |
 
 ## Signing and RPC
 

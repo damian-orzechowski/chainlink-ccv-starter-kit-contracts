@@ -62,6 +62,10 @@ import {console2} from "forge-std/console2.sol";
 ///      retired lane's source-side entry is invisible here (pause it with
 ///      `make pause-lane` before retiring the lane file).
 ///
+/// @dev The operator file is also compared with the record (`checkUnrecorded`): a factory
+///      or resolver the record does not carry, and a `verifiers[]` tag with no record
+///      entry, are each one drift. Every other check skips a contract that is not recorded.
+///
 /// @dev One check needs no RPC: each recorded verifier's deploy-time `rmn` against the
 ///      chain config's (`checkRecordedRmn`). `rmn` is an immutable constructor argument
 ///      with no on-chain getter, and `sync-ccip-config.sh` rewrites the config side from
@@ -114,6 +118,7 @@ contract DriftCheck is Script {
     Types.LaneCommittee[] memory lanes
   ) public view returns (uint256 drift) {
     drift += checkReachability(deployment);
+    drift += checkUnrecorded(deployment, operator);
     drift += checkRecordedRmn(deployment, chainConfig);
     drift += checkRoles(deployment, operator);
     drift += checkVerifierConfig(deployment, operator);
@@ -290,6 +295,63 @@ contract DriftCheck is Script {
     }
   }
 
+  /// @notice What the operator file declares and the deployment record does not carry:
+  ///         the factory, the resolver, and each `verifiers[]` entry's tag. One drift each.
+  /// @dev Record vs config, no RPC. The factory and the resolver are expected in every record.
+  function checkUnrecorded(
+    Types.Deployment memory deployment,
+    Types.OperatorConfig memory operator
+  ) public pure returns (uint256 drift) {
+    if (deployment.factory == address(0)) {
+      drift += _reportUnrecorded("factory", "bootstrap-factory", operator.aliasName);
+    }
+    if (deployment.resolver == address(0)) {
+      drift += _reportUnrecorded("resolver", "deploy-resolver", operator.aliasName);
+    }
+
+    for (uint256 i = 0; i < operator.verifiers.length; ++i) {
+      bytes4 tag = operator.verifiers[i].versionTag;
+      if (ConfigLib.hasVerifierTag(deployment, tag)) continue;
+      console2.log(
+        string.concat(
+          "DRIFT_DETECTED verifier ",
+          ConfigLib.tagToString(tag),
+          " is declared in ",
+          ConfigLib.operatorPath(operator.aliasName),
+          " but NOT RECORDED in ",
+          ConfigLib.deploymentPath(operator.aliasName),
+          " - run: make deploy-verifier (or deploy-bps-verifier) CHAIN=",
+          operator.aliasName,
+          " TAG=",
+          ConfigLib.tagToString(tag),
+          ", or delete the entry"
+        )
+      );
+      ++drift;
+    }
+  }
+
+  function _reportUnrecorded(
+    string memory label,
+    string memory deployTarget,
+    string memory chainAlias
+  ) private pure returns (uint256) {
+    console2.log(
+      string.concat(
+        "DRIFT_DETECTED ",
+        label,
+        " is NOT RECORDED in ",
+        ConfigLib.deploymentPath(chainAlias),
+        " - its checks are skipped; run: make ",
+        deployTarget,
+        " CHAIN=",
+        chainAlias,
+        ", or restore its entry"
+      )
+    );
+    return 1;
+  }
+
   /// @notice Resolver inbound/outbound implementation maps vs deployments + lanes,
   ///         compared CLOSED-WORLD in both directions.
   /// @dev Inbound must equal exactly the recorded verifiers: a recorded tag missing
@@ -303,7 +365,7 @@ contract DriftCheck is Script {
     Types.OperatorConfig memory operator,
     Types.LaneCommittee[] memory lanes
   ) public view returns (uint256 drift) {
-    if (!_hasCode(deployment.resolver)) return 0; // unrecorded, or reported by checkReachability
+    if (!_hasCode(deployment.resolver)) return 0; // reported by checkUnrecorded or checkReachability
     VersionedVerifierResolver resolver = VersionedVerifierResolver(deployment.resolver);
 
     // ---- inbound: recorded entries -> on-chain ----
@@ -439,6 +501,8 @@ contract DriftCheck is Script {
   /// @notice Per-lane verifier state vs `config/operator/lanes/*.json`, direction-aware. Each
   ///         lane is checked on the verifier serving ITS versionTag; a tag with no
   ///         recorded verifier is reported once per leg and the leg skipped.
+  /// @dev A leg the verifier holds nothing for (threshold 0 inbound, gasForVerification 0
+  ///      outbound) is one drift, and that leg's fields are not compared.
   function checkLanes(
     Types.Deployment memory deployment,
     Types.OperatorConfig memory operator,
@@ -475,8 +539,27 @@ contract DriftCheck is Script {
       // lives on this chain only when this chain is the destination.
       if (_stringsEqual(lane.dest.aliasName, operator.aliasName)) {
         (address[] memory signers, uint8 threshold) = verifier.getSignatureConfig(lane.source.chainSelector);
-        drift += _diffUint(string.concat(lanePrefix, "threshold"), lanes[i].committee.threshold, threshold);
-        drift += _diffAddressSet(string.concat(lanePrefix, "signers"), lanes[i].committee.signers, signers);
+        // SignatureQuorumValidator never stores a zero threshold for a configured source.
+        if (threshold == 0) {
+          console2.log(
+            string.concat(
+              "DRIFT_DETECTED ",
+              lanePrefix,
+              "has NO SIGNATURE CONFIG on-chain for its source selector - run: make apply-signature-configs CHAIN=",
+              operator.aliasName,
+              " TAG=",
+              ConfigLib.tagToString(lane.versionTag)
+            )
+          );
+          console2.log("  source selector:", lane.source.chainSelector);
+          console2.log(
+            "  declared threshold / signers:", lanes[i].committee.threshold, lanes[i].committee.signers.length
+          );
+          ++drift;
+        } else {
+          drift += _diffUint(string.concat(lanePrefix, "threshold"), lanes[i].committee.threshold, threshold);
+          drift += _diffAddressSet(string.concat(lanePrefix, "signers"), lanes[i].committee.signers, signers);
+        }
       }
 
       // Outbound leg: routing/fee/gas for messages LEAVING to lane.dest lives on this
@@ -484,6 +567,22 @@ contract DriftCheck is Script {
       if (_stringsEqual(lane.source.aliasName, operator.aliasName)) {
         (BaseVerifier.RemoteChainConfigArgs memory remote, address[] memory senders) =
           verifier.getRemoteChainConfig(lane.dest.chainSelector);
+        // BaseVerifier never stores a zero gasForVerification for a configured destination.
+        if (remote.gasForVerification == 0) {
+          console2.log(
+            string.concat(
+              "DRIFT_DETECTED ",
+              lanePrefix,
+              "has NO REMOTE CHAIN CONFIG on-chain for its dest selector - run: make apply-remote-config CHAIN=",
+              operator.aliasName,
+              " TAG=",
+              ConfigLib.tagToString(lane.versionTag)
+            )
+          );
+          console2.log("  dest selector:", lane.dest.chainSelector);
+          ++drift;
+          continue;
+        }
         drift += _diffAddress(string.concat(lanePrefix, "router"), lane.remote.router, address(remote.router));
         drift += _diffBool(
           string.concat(lanePrefix, "allowlistEnabled"), lane.allowlist.allowlistEnabled, remote.allowlistEnabled
