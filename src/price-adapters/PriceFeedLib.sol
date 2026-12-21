@@ -25,12 +25,30 @@ library PriceFeedLib {
   }
 
   // ---------------------------------------------------------------------------
+  // Feed decimals
+  // ---------------------------------------------------------------------------
+
+  error InvalidFeedDecimals(address feed, uint8 provided, uint8 max);
+
+  /// @notice Highest `decimals()` a price feed may report.
+  uint8 internal constant FEED_DECIMALS_MAX = 18;
+
+  /// @notice Read `decimals()`, reverting if it is above FEED_DECIMALS_MAX.
+  function readDecimals(
+    AggregatorV3Interface feed
+  ) internal view returns (uint8 feedDecimals) {
+    feedDecimals = feed.decimals();
+    if (feedDecimals > FEED_DECIMALS_MAX) revert InvalidFeedDecimals(address(feed), feedDecimals, FEED_DECIMALS_MAX);
+  }
+
+  // ---------------------------------------------------------------------------
   // L2 sequencer uptime
   // ---------------------------------------------------------------------------
 
   error SequencerDown();
   error SequencerGracePeriodNotOver(uint256 timeSinceUp, uint256 gracePeriod);
   error InvalidGracePeriod(uint256 provided, uint256 min, uint256 max);
+  error InvalidSequencerUptimeFeed(address feed, uint8 feedDecimals, int256 answer);
 
   /// @notice Sanity bounds for the post-recovery grace period.
   uint256 internal constant GRACE_PERIOD_MIN = 1 minutes;
@@ -42,6 +60,19 @@ library PriceFeedLib {
   ) internal pure {
     if (gracePeriod < GRACE_PERIOD_MIN || gracePeriod > GRACE_PERIOD_MAX) {
       revert InvalidGracePeriod(gracePeriod, GRACE_PERIOD_MIN, GRACE_PERIOD_MAX);
+    }
+  }
+
+  /// @notice Revert unless `sequencerUptimeFeed` reports 0 decimals and a latest answer of 0 (up) or 1 (down).
+  function requireValidSequencerFeed(
+    AggregatorV3Interface sequencerUptimeFeed
+  ) internal view {
+    uint8 feedDecimals = sequencerUptimeFeed.decimals();
+    // the other return values are deliberately ignored
+    // forge-lint: disable-next-line(unused-return)
+    (, int256 answer,,,) = sequencerUptimeFeed.latestRoundData();
+    if (feedDecimals != 0 || (answer != 0 && answer != 1)) {
+      revert InvalidSequencerUptimeFeed(address(sequencerUptimeFeed), feedDecimals, answer);
     }
   }
 

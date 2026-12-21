@@ -189,6 +189,7 @@ the copies in step:
 | every key the `contract` takes, non-zero addresses, no other key | same | `ConfigLib: missing …` / `zero address at …` / `unknown key …` |
 | `sequencerUptimeFeed` may be zero only with `gracePeriod: 0` (no sequencer check) | same | `ConfigLib: zero address at ….sequencerUptimeFeed … set ….gracePeriod to 0 as well` |
 | staleness in `[60, 604800]`, `gracePeriod` in `[60, 21600]` when a sequencer feed is set, token is 18-decimal | same | adapter constructor (`InvalidMaxStaleness` / `InvalidGracePeriod` / `UnexpectedTokenDecimals`) |
+| each price feed reports at most 18 decimals; a set `sequencerUptimeFeed` reports 0 decimals and an answer of 0 or 1 | the feeds on chain | adapter constructor (`InvalidFeedDecimals` / `InvalidSequencerUptimeFeed`; an address with no code reverts with no message) |
 
 After deploying, the script prices one token through the live feeds. A revert there is
 only a **warning**, because a testnet feed may simply be stale, but it also catches a

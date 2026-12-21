@@ -138,6 +138,11 @@ contract BpsFeeVerifierIntegrationTest is Test {
     assertEq(_fee(_msg1(token1, 100e18)), CAP_CENTS);
   }
 
+  function test_integration_capApplied_atMaxAmount() public view {
+    // amount * usdPrice * 100 is above 2^256; the token is still priced and the fee clamps to the cap.
+    assertEq(_fee(_msg1(token1, type(uint256).max)), CAP_CENTS);
+  }
+
   function test_integration_multiToken_realAdapters() public view {
     // token1 1e18 -> 480_000, token2 1e18 -> 50_000; sum 530_000; * 5 / 10_000 = 265.
     assertEq(_fee(_msg2(token1, 1e18, token2, 1e18)), 265);

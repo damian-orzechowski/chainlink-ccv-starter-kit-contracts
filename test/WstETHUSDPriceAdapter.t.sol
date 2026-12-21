@@ -42,6 +42,16 @@ contract WstETHUSDPriceAdapterTest is Test {
     assertEq(a.getValueInUSDCents(1e18), 480_000);
   }
 
+  function test_value_largeAmountsDoNotOverflow() public view {
+    // amount * usdPrice * 100 is above 2^256 for both amounts.
+    assertEq(adapter.getValueInUSDCents(1e64), 480_000 * 1e46);
+    uint256 max = type(uint256).max;
+    // 48 cents per 1e14 wei: floor(max * 48 / 1e14), quotient first so the product stays within 256 bits
+    // forge-lint: disable-next-line(divide-before-multiply)
+    uint256 expected = (max / 1e14) * 48 + ((max % 1e14) * 48) / 1e14;
+    assertEq(adapter.getValueInUSDCents(max), expected);
+  }
+
   function test_reverts_whenStale() public {
     vm.warp(block.timestamp + MAX_STALENESS + 1);
     vm.expectRevert(abi.encodeWithSelector(PriceFeedLib.StalePrice.selector, address(feed), START_TS, MAX_STALENESS));
@@ -74,6 +84,16 @@ contract WstETHUSDPriceAdapterTest is Test {
     wstETH.setDecimals(6);
     vm.expectRevert(abi.encodeWithSelector(WstETHUSDPriceAdapter.UnexpectedTokenDecimals.selector, uint8(18), uint8(6)));
     new WstETHUSDPriceAdapter(address(wstETH), address(feed), MAX_STALENESS);
+  }
+
+  function test_ctor_reverts_onFeedDecimalsAboveMax() public {
+    MockAggregatorV3 feed19 = new MockAggregatorV3(19, 4800e19, block.timestamp);
+    vm.expectRevert(
+      abi.encodeWithSelector(
+        PriceFeedLib.InvalidFeedDecimals.selector, address(feed19), uint8(19), PriceFeedLib.FEED_DECIMALS_MAX
+      )
+    );
+    new WstETHUSDPriceAdapter(address(wstETH), address(feed19), MAX_STALENESS);
   }
 
   function test_ctor_reverts_onZeroStaleness() public {

@@ -56,6 +56,26 @@ contract WstETHUSDL2PriceAdapterTest is Test {
     _deploy(RATE_MAX, USD_MAX, address(sequencer), GRACE);
   }
 
+  function test_ctor_reverts_onRateFeedDecimalsAboveMax() public {
+    rateFeed = new MockAggregatorV3(19, RATE, block.timestamp);
+    vm.expectRevert(
+      abi.encodeWithSelector(
+        PriceFeedLib.InvalidFeedDecimals.selector, address(rateFeed), uint8(19), PriceFeedLib.FEED_DECIMALS_MAX
+      )
+    );
+    _deploy(RATE_MAX, USD_MAX, address(sequencer), GRACE);
+  }
+
+  function test_ctor_reverts_onUsdFeedDecimalsAboveMax() public {
+    usdFeed = new MockAggregatorV3(19, PRICE, block.timestamp);
+    vm.expectRevert(
+      abi.encodeWithSelector(
+        PriceFeedLib.InvalidFeedDecimals.selector, address(usdFeed), uint8(19), PriceFeedLib.FEED_DECIMALS_MAX
+      )
+    );
+    _deploy(RATE_MAX, USD_MAX, address(sequencer), GRACE);
+  }
+
   function test_value_oneToken() public view {
     // 1 wstETH -> 1.2 ETH -> 1.2 * $4000 = 480_000 cents.
     assertEq(adapter.getValueInUSDCents(1e18), 480_000);
@@ -64,6 +84,23 @@ contract WstETHUSDL2PriceAdapterTest is Test {
   function test_value_isLinear() public view {
     assertEq(adapter.getValueInUSDCents(2e18), 960_000);
     assertEq(adapter.getValueInUSDCents(0), 0);
+  }
+
+  function test_value_handlesMaxDecimalFeeds() public {
+    // both feeds at FEED_DECIMALS_MAX: 1 wstETH -> 1.2 ETH -> 1.2 * $4000 = 480_000 cents.
+    usdFeed = new MockAggregatorV3(18, 4000e18, block.timestamp);
+    WstETHUSDL2PriceAdapter a = _deploy(RATE_MAX, USD_MAX, address(sequencer), GRACE);
+    assertEq(a.getValueInUSDCents(1e18), 480_000);
+  }
+
+  function test_value_largeAmountsDoNotOverflow() public view {
+    // amount * rate * usdPrice * 100 is above 2^256 for both amounts.
+    assertEq(adapter.getValueInUSDCents(1e46), 480_000 * 1e28);
+    uint256 max = type(uint256).max;
+    // 48 cents per 1e14 wei: floor(max * 48 / 1e14), quotient first so the product stays within 256 bits
+    // forge-lint: disable-next-line(divide-before-multiply)
+    uint256 expected = (max / 1e14) * 48 + ((max % 1e14) * 48) / 1e14;
+    assertEq(adapter.getValueInUSDCents(max), expected);
   }
 
   function test_reverts_whenRateFeedStale() public {
@@ -207,6 +244,33 @@ contract WstETHUSDL2PriceAdapterTest is Test {
   function test_ctor_acceptsBoundaryGracePeriod() public {
     _deploy(RATE_MAX, USD_MAX, address(sequencer), PriceFeedLib.GRACE_PERIOD_MIN);
     _deploy(RATE_MAX, USD_MAX, address(sequencer), PriceFeedLib.GRACE_PERIOD_MAX);
+  }
+
+  function test_ctor_reverts_onSequencerFeedWithDecimals() public {
+    // a price feed in the sequencer slot: 8 decimals, answer is a price.
+    vm.expectRevert(
+      abi.encodeWithSelector(PriceFeedLib.InvalidSequencerUptimeFeed.selector, address(usdFeed), uint8(8), PRICE)
+    );
+    _deploy(RATE_MAX, USD_MAX, address(usdFeed), GRACE);
+  }
+
+  function test_ctor_reverts_onSequencerFeedAnswerNotZeroOrOne() public {
+    MockAggregatorV3 notStatus = new MockAggregatorV3(0, 2, block.timestamp);
+    vm.expectRevert(
+      abi.encodeWithSelector(PriceFeedLib.InvalidSequencerUptimeFeed.selector, address(notStatus), uint8(0), int256(2))
+    );
+    _deploy(RATE_MAX, USD_MAX, address(notStatus), GRACE);
+  }
+
+  function test_ctor_reverts_onSequencerFeedWithoutCode() public {
+    vm.expectRevert();
+    _deploy(RATE_MAX, USD_MAX, makeAddr("notAFeed"), GRACE);
+  }
+
+  function test_ctor_acceptsSequencerFeedReportingDown() public {
+    sequencer.setAnswer(1); // 1 == down
+    WstETHUSDL2PriceAdapter a = _deploy(RATE_MAX, USD_MAX, address(sequencer), GRACE);
+    assertEq(address(a.SEQUENCER_UPTIME_FEED()), address(sequencer));
   }
 
   function test_reverts_whenSequencerDown() public {

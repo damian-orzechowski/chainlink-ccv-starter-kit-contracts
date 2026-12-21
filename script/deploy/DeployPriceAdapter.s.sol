@@ -28,7 +28,8 @@ import {console2} from "forge-std/console2.sol";
 ///      recorded adapter afterwards. `make remove-price-adapter` retires one.
 ///
 /// @dev The constructors already reject zero addresses, out-of-range staleness / grace
-///      periods and non-18-decimal tokens. This script adds one post-deploy price read
+///      periods, non-18-decimal tokens, price feeds above 18 decimals and a sequencer feed
+///      that does not report like an uptime feed. This script adds one post-deploy price read
 ///      that only WARNS: a stale testnet feed must not block a deploy, but a wrong feed
 ///      address shows up here rather than later as a zero-priced or reverting getFee.
 ///
