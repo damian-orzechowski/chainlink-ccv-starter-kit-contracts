@@ -56,8 +56,9 @@ The resolver maps and each recorded verifier's signature configs are compared
 **closed-world**: an on-chain entry that no lane declares is drift too. For signature
 configs that means a committee on this chain's verifier for a source selector that no lane
 with this destination and that verifier's `versionTag` declares, typically left behind by a
-retired lane. Revoke it with `REMOVE_UNDECLARED_SIGNATURE_CONFIGS=true make
-apply-signature-configs`; see [Retiring a lane](configure.md#retiring-a-lane).
+retired lane. Once every message sent on that lane has executed, revoke it with
+`REMOVE_UNDECLARED_SIGNATURE_CONFIGS=true make apply-signature-configs`; see
+[Retiring a lane](configure.md#retiring-a-lane).
 
 Two lane files for the same direction touching this chain are reported as drift too, even
 when the chain matches both: every configure script refuses to run until one file is
