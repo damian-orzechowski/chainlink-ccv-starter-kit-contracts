@@ -182,14 +182,22 @@ contract ApplySignatureConfigs is BaseScript {
         console2.log("  WARN undeclared signature config left LIVE: no lane declares source selector", undeclared[i]);
       }
     }
-    if (removeUndeclared) return undeclared;
+    if (removeUndeclared) {
+      if (undeclared.length > 0) {
+        console2.log(
+          "  WARN a removed committee can no longer verify messages from that source: execute only after every message already sent on the lane has executed on this chain"
+        );
+      }
+      return undeclared;
+    }
     if (undeclared.length > 0) {
       console2.log(
         string.concat(
           "  WARN its committee is still a valid quorum. To clear it: REMOVE_UNDECLARED_SIGNATURE_CONFIGS=true make apply-signature-configs CHAIN=",
           chainAlias,
           " TAG=",
-          ConfigLib.tagToString(versionTag)
+          ConfigLib.tagToString(versionTag),
+          " once every message sent on the lane has executed here"
         )
       );
     }
