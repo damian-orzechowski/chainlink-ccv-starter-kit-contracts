@@ -52,6 +52,11 @@ Reconciles live on-chain state against `config/operator/chains` and
 resolver implementations, and per-lane remote config — plus each recorded verifier's
 deploy-time `rmn` against `config/chains` (see [What drift cannot see](#what-drift-cannot-see)).
 
+The factory owner is compared with `factory.roles.owner`. When that is unset, the bootstrap
+kept the deployer as owner, so drift compares against the deployer recorded in
+`config/deployments/<alias>.json` (`factory.deployer`) instead; a record with no deployer
+either is drift, since there is nothing to compare the live owner with.
+
 The resolver maps and each recorded verifier's signature configs are compared
 **closed-world**: an on-chain entry that no lane declares is drift too. For signature
 configs that means a committee on this chain's verifier for a source selector that no lane
