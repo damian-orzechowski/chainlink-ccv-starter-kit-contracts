@@ -305,6 +305,27 @@ rc=$?
 check "non-zero exit" "$([ "$rc" -ne 0 ] && echo yes || echo no)" "yes"
 check "names the reason" "$(echo "$out" | grep -c 'per-chain decision')" "1"
 
+echo "bootstrap: target created by another writer mid-run — must NOT be replaced"
+# A jq wrapper writes the target while the new file is rendered (the only jq call with
+# --indent), i.e. after the existence check: the window a concurrent bootstrap or a
+# manual edit would hit.
+RACE_BIN="$TMP/racebin"
+RACE_CFG="$TMP/config/chains/racer.json"
+RACE_JSON='{"alias":"racer","writer":"other"}'
+mkdir -p "$RACE_BIN"
+cat > "$RACE_BIN/jq" << SH
+#!/usr/bin/env bash
+case " \$* " in *" --indent "*) printf '%s\n' '$RACE_JSON' > "$RACE_CFG" ;; esac
+exec "$(command -v jq)" "\$@"
+SH
+chmod +x "$RACE_BIN/jq"
+out="$(PATH="$RACE_BIN:$PATH" bash "$SYNC" bootstrap racer 1111 2>&1)"
+rc=$?
+check "exit 2" "$rc" "2"
+check "reports GUARD FAIL" "$(echo "$out" | grep -c 'GUARD FAIL racer: .* created by another writer')" "1"
+check "the other writer's file is kept" "$(cat "$RACE_CFG")" "$RACE_JSON"
+rm -f "$RACE_CFG"
+
 # ---------------------------------------------------------------- hygiene
 echo "hygiene"
 check "no temp files left in the config dir" \

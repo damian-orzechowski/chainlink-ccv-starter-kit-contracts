@@ -42,6 +42,8 @@ make add-chain CHAIN=sepolia SELECTOR=16015286601757825753
 
 `add-chain` never overwrites an existing file — re-running it prints `OK` if the file
 agrees with the API, or a field-by-field `WARN` diff if it does not, and writes nothing.
+If the file appears while `add-chain` is running (a second run or a manual edit), it stops
+with `GUARD FAIL` and leaves that file alone.
 
 Staying in sync:
 
