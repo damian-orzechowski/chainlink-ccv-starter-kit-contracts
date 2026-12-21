@@ -162,6 +162,35 @@ contract DriftCheckTest is CommitteeVerifierSetup {
     assertEq(script.checkRoles(_deployment(), operator), 1, "resolver aggregator must be compared independently");
   }
 
+  /// @dev An unset factory.roles.owner means BootstrapFactory kept the deployer, so the
+  ///      owner is compared with the deployer the record holds.
+  function test_unsetFactoryOwner_matchingRecordedDeployer_isNotDrift() public view {
+    Types.Deployment memory deployment = _deployment();
+    deployment.factoryParams.deployer = address(this);
+    Types.OperatorConfig memory operator = _roles();
+    operator.factory.roles.owner = address(0);
+    assertEq(script.checkRoles(deployment, operator), 0, "deployer still owns the factory");
+  }
+
+  function test_drift_unsetFactoryOwner_ownershipMovedFromRecordedDeployer() public {
+    address newOwner = address(0xBEEF);
+    factory.transferOwnership(newOwner);
+    vm.prank(newOwner);
+    factory.acceptOwnership();
+
+    Types.Deployment memory deployment = _deployment();
+    deployment.factoryParams.deployer = address(this);
+    Types.OperatorConfig memory operator = _roles();
+    operator.factory.roles.owner = address(0);
+    assertEq(script.checkRoles(deployment, operator), 1, "an owner other than the recorded deployer is drift");
+  }
+
+  function test_drift_unsetFactoryOwner_noRecordedDeployer() public view {
+    Types.OperatorConfig memory operator = _roles();
+    operator.factory.roles.owner = address(0);
+    assertEq(script.checkRoles(_deployment(), operator), 1, "no expected owner at all is drift, not a skip");
+  }
+
   /// @dev An unrecorded factory is skipped rather than compared against zero.
   function test_absentFactory_isNotDrift() public view {
     Types.Deployment memory deployment = _deployment();

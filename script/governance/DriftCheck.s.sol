@@ -215,8 +215,8 @@ contract DriftCheck is Script {
       );
     }
 
-    if (_hasCode(deployment.factory) && operator.factory.roles.owner != address(0)) {
-      drift += _diffAddress("factory owner", operator.factory.roles.owner, CREATE2Factory(deployment.factory).owner());
+    if (_hasCode(deployment.factory)) {
+      drift += _checkFactoryOwner(deployment, operator.factory.roles.owner);
     }
 
     if (_hasCode(deployment.factory)) {
@@ -224,6 +224,33 @@ contract DriftCheck is Script {
         "factory allowlist", operator.factory.roles.allowlist, CREATE2Factory(deployment.factory).getAllowList()
       );
     }
+  }
+
+  /// @dev An unset `factory.roles.owner` means BootstrapFactory kept the deployer as owner,
+  ///      so the expected owner is the deployer recorded at bootstrap
+  ///      (`factoryParams.deployer`). Without either, there is no owner to compare against,
+  ///      and that is drift too: skipping the check would hide an ownership change.
+  function _checkFactoryOwner(
+    Types.Deployment memory deployment,
+    address configuredOwner
+  ) private view returns (uint256) {
+    address actual = CREATE2Factory(deployment.factory).owner();
+    if (configuredOwner != address(0)) return _diffAddress("factory owner", configuredOwner, actual);
+    address deployer = deployment.factoryParams.deployer;
+    if (deployer == address(0)) {
+      console2.log(
+        string.concat(
+          "DRIFT_DETECTED factory owner cannot be checked: factory.roles.owner is unset in ",
+          ConfigLib.operatorPath(deployment.aliasName),
+          " and ",
+          ConfigLib.deploymentPath(deployment.aliasName),
+          " records no factory deployer - set factory.roles.owner"
+        )
+      );
+      console2.log("  actual:  ", actual);
+      return 1;
+    }
+    return _diffAddress("factory owner (factory.roles.owner unset: the recorded deployer)", deployer, actual);
   }
 
   /// @notice Chain-scoped verifier state vs the deployment record + `config/operator/chains/<alias>.json`,
