@@ -46,7 +46,20 @@ library BpsConfigLib {
 
   /// @notice Every real lane's bps fee policy, in ConfigLib.listLanes() order.
   function readLaneBpsFees() internal view returns (LaneBpsFee[] memory fees) {
-    string[] memory paths = ConfigLib.listLanes();
+    return _readLaneBpsFeePaths(ConfigLib.listLanes());
+  }
+
+  /// @notice `readLaneBpsFees` for the lanes that name `aliasName` as their source or
+  ///         dest only, by alias or by chain selector. For DriftCheck.
+  function readLaneBpsFeesForChain(
+    string memory aliasName
+  ) internal view returns (LaneBpsFee[] memory fees) {
+    return _readLaneBpsFeePaths(ConfigLib.listLanesForChain(aliasName));
+  }
+
+  function _readLaneBpsFeePaths(
+    string[] memory paths
+  ) private view returns (LaneBpsFee[] memory fees) {
     fees = new LaneBpsFee[](paths.length);
     for (uint256 i = 0; i < paths.length; ++i) {
       fees[i] = readLaneBpsFeeByPath(paths[i]);

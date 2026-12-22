@@ -52,7 +52,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: make commands-check
 
-      # The shell wrappers have no test suite, so shellcheck is their only gate.
+      # Most shell wrappers have no test suite, so shellcheck is their only gate.
       # ubuntu-latest ships shellcheck, so no install step is needed.
       - name: Lint shell scripts
         if: ${{ !cancelled() }}
@@ -63,6 +63,12 @@ jobs:
       - name: Test config-sync scripts
         if: ${{ !cancelled() }}
         run: ./script/config/selftest.sh
+
+      # drift-check.sh and lane-parity-check.sh turn forge's output into an exit code;
+      # these cover that mapping offline (stubbed forge, no network).
+      - name: Test governance wrappers
+        if: ${{ !cancelled() }}
+        run: ./script/governance/selftest.sh
 
       - name: Spell-check
         if: ${{ !cancelled() }}

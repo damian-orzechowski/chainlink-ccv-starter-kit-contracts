@@ -97,7 +97,7 @@ drafts a GitHub release with auto-generated notes from the merged PRs. Add
 Stated so an agent does not assume coverage that is not there.
 
 - **The shell wrappers under `script/` have no unit tests.** `shellcheck --severity=warning` and the offline
-  `script/config/selftest.sh` are their only gates in CI.
+  `script/config/selftest.sh` and `script/governance/selftest.sh` are their only gates in CI.
 - **`make deployments-check` is not wired into CI.** A stale `docs/src/deployments.md` will not fail a build
   unless you run the check yourself, so regenerate the page (`make deployments-doc`) as part of any change
   that adds or moves a deployment.

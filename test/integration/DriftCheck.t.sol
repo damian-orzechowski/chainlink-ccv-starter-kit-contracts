@@ -2,6 +2,7 @@
 pragma solidity 0.8.26;
 
 import {DriftCheck} from "../../script/governance/DriftCheck.s.sol";
+import {BpsConfigLib} from "../../src/lib/BpsConfigLib.sol";
 import {Types} from "../../src/lib/Types.sol";
 import {CommitteeVerifierSetup} from "./CommitteeVerifierSetup.t.sol";
 import {VersionedVerifierResolver} from "@chainlink/contracts-ccip/contracts/ccvs/VersionedVerifierResolver.sol";
@@ -595,6 +596,57 @@ contract DriftCheckTest is CommitteeVerifierSetup {
     lanes[0].lane.remote.router = address(0xBAD);
 
     assertEq(script.checkAll(_deployment(), _chain(), operator, lanes), 4, "every mismatch reported in one pass");
+  }
+
+  // ===========================================================================
+  //  a check that reverts
+  // ===========================================================================
+
+  function test_checkAll_aCheckThatRevertsIsOneDriftAndTheOthersStillRun() public {
+    vm.mockCallRevert(
+      address(verifier), abi.encodeWithSelector(verifier.getStorageLocationsAdmin.selector), "not a verifier"
+    );
+
+    vm.expectRevert("not a verifier");
+    // called for its expected revert; the return is irrelevant
+    // forge-lint: disable-next-line(unused-return)
+    script.checkRoles(_deployment(), _roles());
+
+    assertEq(script.checkAll(_deployment(), _chain(), _roles(), _lanes()), 1, "the roles check alone");
+
+    Types.LaneCommittee[] memory lanes = _lanes();
+    lanes[0].lane.remote.router = address(0xBAD);
+    assertEq(script.checkAll(_deployment(), _chain(), _roles(), lanes), 2, "the lanes check after it still ran");
+  }
+
+  function test_checkChain_cleanFixtureReportsNoDrift() public view {
+    assertEq(
+      script.checkChain(_deployment(), _chain(), _roles(), _lanes(), _noLaneFees(), _noPolicies()),
+      0,
+      "checkAll plus the bps and price adapter passes"
+    );
+  }
+
+  function test_checkChain_codelessPriceAdapterIsOneDriftOnTopOfCheckAll() public view {
+    Types.Deployment memory deployment = _deployment();
+    deployment.priceAdapters = new Types.PriceAdapterDeployment[](1);
+    deployment.priceAdapters[0].addr = address(0xC0DE1E55);
+    Types.OperatorConfig memory operator = _roles();
+    operator.resolver.roles.owner = address(0xBAD);
+
+    assertEq(
+      script.checkChain(deployment, _chain(), operator, _lanes(), _noLaneFees(), _noPolicies()),
+      2,
+      "the resolver owner and the price adapter record"
+    );
+  }
+
+  function _noLaneFees() internal pure returns (BpsConfigLib.LaneBpsFee[] memory) {
+    return new BpsConfigLib.LaneBpsFee[](0);
+  }
+
+  function _noPolicies() internal pure returns (BpsConfigLib.VerifierBpsPolicy[] memory) {
+    return new BpsConfigLib.VerifierBpsPolicy[](0);
   }
 
   // ===========================================================================

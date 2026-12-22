@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
+import {CheckLib} from "../../src/lib/CheckLib.sol";
 import {ConfigLib} from "../../src/lib/ConfigLib.sol";
 import {Types} from "../../src/lib/Types.sol";
 import {CommitteeVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/CommitteeVerifier.sol";
@@ -19,88 +20,20 @@ import {console2} from "forge-std/console2.sol";
 /// @dev `remoteChainConfig` is keyed by DEST selector and lives on the SOURCE chain. The
 ///      signer set is declared in the SOURCE chain's operator config and applied on the
 ///      DEST chain, keyed by the source selector.
-/// @dev Emits the same `DRIFT_DETECTED` marker as `DriftCheck`, so one wrapper shape
-///      covers both. Unreachable contracts revert without the marker (exit 2, not 1).
+/// @dev Emits the same `DRIFT_DETECTED` marker as `DriftCheck` and ends each leg with the
+///      same `CHECK_COMPLETE mismatches=<n>` line, so one wrapper shape covers both. The
+///      checks live in `LaneParityChecks`; the source and dest legs run theirs on a
+///      deployed instance through `CheckLib.tryCheck`, so a check that reverts (an
+///      unrecorded or unreachable verifier, another kind of contract at a recorded
+///      address) is one mismatch. A wrong RPC or a config file that does not load stops
+///      the leg before its end (exit 2, not 1).
 ///
 /// Usage:
-///   forge script script/governance/LaneParityCheck.s.sol --sig "runConfig(string)" <lane>
-///   forge script script/governance/LaneParityCheck.s.sol --sig "runSource(string)" <lane> --rpc-url $SOURCE_RPC
-///   forge script script/governance/LaneParityCheck.s.sol --sig "runDest(string)"   <lane> --rpc-url $DEST_RPC
+///   forge script script/governance/LaneParityCheck.s.sol --tc LaneParityCheck --sig "runConfig(string)" <lane>
+///   forge script script/governance/LaneParityCheck.s.sol --tc LaneParityCheck --sig "runSource(string)" <lane> --rpc-url $SOURCE_RPC
+///   forge script script/governance/LaneParityCheck.s.sol --tc LaneParityCheck --sig "runDest(string)"   <lane> --rpc-url $DEST_RPC
 ///   script/governance/lane-parity-check.sh <lane> $SOURCE_RPC $DEST_RPC
-contract LaneParityCheck is Script {
-  error ParityMismatch(uint256 count);
-
-  /// @notice Config-vs-config invariants. Needs no chain.
-  function runConfig(
-    string calldata laneName
-  ) external view {
-    Types.LaneConfig memory lane = ConfigLib.readLane(laneName);
-    _header(lane, "config", "files only: selectors, tag recorded on both chains, recorded salt + resolver identical");
-    uint256 mismatches =
-      checkLaneConfig(lane, ConfigLib.readChain(lane.source.aliasName), ConfigLib.readChain(lane.dest.aliasName));
-    // A missing deployment record is the legitimate pre-deploy state, not lane drift:
-    // note it and skip the record comparisons so this leg can gate a lane before deploy.
-    bool sourceRecorded = vm.exists(ConfigLib.deploymentPath(lane.source.aliasName));
-    bool destRecorded = vm.exists(ConfigLib.deploymentPath(lane.dest.aliasName));
-    if (sourceRecorded && destRecorded) {
-      mismatches += checkRecordedDeployments(
-        lane, ConfigLib.readDeployment(lane.source.aliasName), ConfigLib.readDeployment(lane.dest.aliasName)
-      );
-    } else {
-      if (!sourceRecorded) console2.log("  NOTE no deployment record for source (pre-deploy): record checks skipped");
-      if (!destRecorded) console2.log("  NOTE no deployment record for dest (pre-deploy): record checks skipped");
-    }
-    _finish(lane, "config", mismatches);
-  }
-
-  /// @notice Run with `--rpc-url` pointing at the lane's SOURCE chain.
-  function runSource(
-    string calldata laneName
-  ) external view {
-    Types.LaneConfig memory lane = ConfigLib.readLane(laneName);
-    // The resolver sits at the same address on every chain, so the code checks below
-    // cannot catch a swapped RPC — only the connected chainid can.
-    ConfigLib.assertChain(lane.source.aliasName);
-    _header(lane, "source", "on the source chain: outbound implementation + remote chain config for the dest selector");
-    _finish(lane, "source", checkSourceSide(lane, ConfigLib.readDeployment(lane.source.aliasName)));
-  }
-
-  /// @notice Run with `--rpc-url` pointing at the lane's DEST chain.
-  /// @dev The expected tag is the LANE's: the inbound map is keyed by the versionTag the
-  ///      lane pins, which the contract forces to be identical on both legs.
-  function runDest(
-    string calldata laneName
-  ) external view {
-    Types.LaneConfig memory lane = ConfigLib.readLane(laneName);
-    ConfigLib.assertChain(lane.dest.aliasName);
-    _header(lane, "dest", "on the dest chain: inbound implementation for the lane tag, verifier tag, signer set");
-    Types.LaneCommittee memory entry = Types.LaneCommittee({lane: lane, committee: ConfigLib.committeeFor(lane)});
-    _finish(lane, "dest", checkDestSide(entry, lane.versionTag, ConfigLib.readDeployment(lane.dest.aliasName)));
-  }
-
-  function _header(
-    Types.LaneConfig memory lane,
-    string memory leg,
-    string memory legDetail
-  ) private pure {
-    console2.log("[LaneParityCheck] lane:", lane.name);
-    console2.log(string.concat("  leg: ", leg, " - ", legDetail));
-    console2.log("  source:", lane.source.aliasName);
-    console2.log("  dest:  ", lane.dest.aliasName);
-  }
-
-  function _finish(
-    Types.LaneConfig memory lane,
-    string memory leg,
-    uint256 mismatches
-  ) private pure {
-    if (mismatches > 0) {
-      console2.log("DRIFT_DETECTED total lane parity mismatches:", mismatches);
-      revert ParityMismatch(mismatches);
-    }
-    console2.log(string.concat("[LaneParityCheck] ", leg, " leg OK: ", lane.name));
-  }
-
+contract LaneParityChecks is Script {
   // ===========================================================================
   //  TIER 1 — config vs config. No RPC. Runs anywhere.
   // ===========================================================================
@@ -348,5 +281,106 @@ contract LaneParityCheck is Script {
     console2.log("  expected count:", expected.length);
     console2.log("  actual count:  ", actual.length);
     return 1;
+  }
+}
+
+/// @notice The script entry: one function per leg, each ending with the `CHECK_COMPLETE`
+///         line.
+contract LaneParityCheck is LaneParityChecks {
+  error ParityMismatch(uint256 count);
+
+  /// @notice Config-vs-config invariants. Needs no chain.
+  function runConfig(
+    string calldata laneName
+  ) external view {
+    Types.LaneConfig memory lane = ConfigLib.readLane(laneName);
+    _header(lane, "config", "files only: selectors, tag recorded on both chains, recorded salt + resolver identical");
+    uint256 mismatches =
+      checkLaneConfig(lane, ConfigLib.readChain(lane.source.aliasName), ConfigLib.readChain(lane.dest.aliasName));
+    // A missing deployment record is the legitimate pre-deploy state, not lane drift:
+    // note it and skip the record comparisons so this leg can gate a lane before deploy.
+    bool sourceRecorded = vm.exists(ConfigLib.deploymentPath(lane.source.aliasName));
+    bool destRecorded = vm.exists(ConfigLib.deploymentPath(lane.dest.aliasName));
+    if (sourceRecorded && destRecorded) {
+      mismatches += checkRecordedDeployments(
+        lane, ConfigLib.readDeployment(lane.source.aliasName), ConfigLib.readDeployment(lane.dest.aliasName)
+      );
+    } else {
+      if (!sourceRecorded) console2.log("  NOTE no deployment record for source (pre-deploy): record checks skipped");
+      if (!destRecorded) console2.log("  NOTE no deployment record for dest (pre-deploy): record checks skipped");
+    }
+    _finish(lane, "config", mismatches);
+  }
+
+  /// @notice Run with `--rpc-url` pointing at the lane's SOURCE chain.
+  function runSource(
+    string calldata laneName
+  ) external {
+    Types.LaneConfig memory lane = ConfigLib.readLane(laneName);
+    // The resolver sits at the same address on every chain, so the code checks below
+    // cannot catch a swapped RPC — only the connected chainid can.
+    ConfigLib.assertChain(lane.source.aliasName);
+    Types.Deployment memory deployment = ConfigLib.readDeployment(lane.source.aliasName);
+    _header(lane, "source", "on the source chain: outbound implementation + remote chain config for the dest selector");
+    LaneParityChecks checks = _deployChecks();
+    _finish(
+      lane,
+      "source",
+      CheckLib.tryCheck(
+        address(checks), "source side check", abi.encodeCall(checks.checkSourceSide, (lane, deployment))
+      )
+    );
+  }
+
+  /// @notice Run with `--rpc-url` pointing at the lane's DEST chain.
+  /// @dev The expected tag is the LANE's: the inbound map is keyed by the versionTag the
+  ///      lane pins, which the contract forces to be identical on both legs.
+  function runDest(
+    string calldata laneName
+  ) external {
+    Types.LaneConfig memory lane = ConfigLib.readLane(laneName);
+    ConfigLib.assertChain(lane.dest.aliasName);
+    Types.LaneCommittee memory entry = Types.LaneCommittee({lane: lane, committee: ConfigLib.committeeFor(lane)});
+    Types.Deployment memory deployment = ConfigLib.readDeployment(lane.dest.aliasName);
+    _header(lane, "dest", "on the dest chain: inbound implementation for the lane tag, verifier tag, signer set");
+    LaneParityChecks checks = _deployChecks();
+    _finish(
+      lane,
+      "dest",
+      CheckLib.tryCheck(
+        address(checks), "dest side check", abi.encodeCall(checks.checkDestSide, (entry, lane.versionTag, deployment))
+      )
+    );
+  }
+
+  /// @dev The instance the source and dest checks run on.
+  function _deployChecks() private returns (LaneParityChecks checks) {
+    checks = new LaneParityChecks();
+    vm.allowCheatcodes(address(checks));
+  }
+
+  function _header(
+    Types.LaneConfig memory lane,
+    string memory leg,
+    string memory legDetail
+  ) private pure {
+    console2.log("[LaneParityCheck] lane:", lane.name);
+    console2.log(string.concat("  leg: ", leg, " - ", legDetail));
+    console2.log("  source:", lane.source.aliasName);
+    console2.log("  dest:  ", lane.dest.aliasName);
+  }
+
+  function _finish(
+    Types.LaneConfig memory lane,
+    string memory leg,
+    uint256 mismatches
+  ) private pure {
+    if (mismatches > 0) {
+      console2.log("DRIFT_DETECTED total lane parity mismatches:", mismatches);
+    } else {
+      console2.log(string.concat("[LaneParityCheck] ", leg, " leg OK: ", lane.name));
+    }
+    CheckLib.logComplete(mismatches);
+    if (mismatches > 0) revert ParityMismatch(mismatches);
   }
 }

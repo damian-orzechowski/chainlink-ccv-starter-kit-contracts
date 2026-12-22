@@ -65,11 +65,23 @@ removed, so re-applying cannot clear it. See
 [one file per directed lane](configure.md#one-file-per-directed-lane).
 
 Exit codes: **0** clean, **1** drift, **2** RPC unreachable or another failure.
+Automation that needs to tell drift from a failed check must call the wrapper
+(`drift-check.sh`, `lane-parity-check.sh`), not read make's exit code: `make drift` and
+`make parity` exit 2 on any failure.
 
 A run that cannot complete — an unreachable RPC, an RPC pointing at a different chain
 than the alias, a missing deployment record — exits 2, never 1, so CI can distinguish
 "the check broke" from real drift. Both drift and parity verify the connected chainid
 against the chain config before reading anything.
+
+Drift loads only the lane files that name the chain as source or destination, by alias or by chain selector, so a lane
+file for other chains that does not load yet does not stop it. A lane file whose
+`source.alias` or `dest.alias` cannot be read still stops the run on every chain (exit 2).
+
+A check that reverts partway, typically because a recorded address holds another kind of
+contract, is reported as `DRIFT_DETECTED <check> could not finish: <reason>` (exit 1), and
+the checks after it still run. If the run itself stops after reporting drift, the exit code
+is still 1 and the last line says `INCOMPLETE`: fix what is listed and run it again.
 
 Because the chainid has already matched, a recorded verifier, resolver or factory with **no
 code** on that chain is a bad record, not a bad RPC: a `--broadcast` deploy whose
@@ -106,7 +118,7 @@ retiring its file.
 make parity LANE=sepolia-to-base_sepolia SOURCE_RPC=$SEPOLIA_RPC_URL DEST_RPC=$BASE_SEPOLIA_RPC_URL
 ```
 
-Runs three legs and aggregates the worst result:
+Runs three legs; a mismatch in any leg exits 1, else a leg that did not finish exits 2:
 
 1. **`runConfig`** — config against config, no RPC. Selector agreement, lane `versionTag`
    recorded on both chains, recorded resolver salts and addresses identical,
@@ -118,6 +130,10 @@ Runs three legs and aggregates the worst result:
    set keyed by the source selector.
 
 Same exit codes as drift, so one CI shape covers both.
+
+On the source and dest legs the chainid has already matched, so a lane tag with no recorded
+verifier, a recorded verifier or resolver with no code, or another kind of contract at a
+recorded address is a mismatch (exit 1), not a failed run.
 
 `router = 0` is reported as a NOTE, not a mismatch. It is the legitimate paused state.
 

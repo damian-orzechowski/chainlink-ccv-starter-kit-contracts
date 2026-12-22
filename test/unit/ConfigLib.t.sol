@@ -169,6 +169,123 @@ contract ConfigLibTest is Test {
     return ConfigLib.readLaneByPath(path);
   }
 
+  function test_lanesForChain_keepsTheLanesNamingTheAliasAtEitherEnd() public {
+    string[] memory paths = new string[](3);
+    paths[0] = _writeLaneFixture("for-chain-a-b", _laneEndpointsJson("a", "b"));
+    paths[1] = _writeLaneFixture("for-chain-c-d", _laneEndpointsJson("c", "d"));
+    paths[2] = _writeLaneFixture("for-chain-d-a", _laneEndpointsJson("d", "a"));
+
+    string[] memory forChain = ConfigLib.lanesForChain(paths, "a", 1);
+    assertEq(forChain.length, 2, "a is the source of one lane and the dest of another");
+    assertEq(forChain[0], paths[0], "source end, input order kept");
+    assertEq(forChain[1], paths[2], "dest end");
+    assertEq(ConfigLib.lanesForChain(paths, "e", 5).length, 0, "no lane names e");
+
+    _removeLaneFixtures(paths);
+  }
+
+  function test_lanesForChain_skipsAnotherChainsLaneThatDoesNotLoad() public {
+    string[] memory paths = new string[](1);
+    paths[0] = _writeLaneFixture(
+      "for-chain-unloadable",
+      '{"source":{"alias":"c","chainSelector":"not a number"},"dest":{"alias":"d","chainSelector":{"x":1}}}'
+    );
+
+    try this.callReadLane(paths[0]) {
+      fail();
+    } catch {}
+    assertEq(ConfigLib.lanesForChain(paths, "a", 1).length, 0, "not read past its aliases and chain selectors");
+
+    _removeLaneFixtures(paths);
+  }
+
+  function test_lanesForChain_keepsALaneNamingTheChainBySelectorOnly() public {
+    string[] memory paths = new string[](3);
+    paths[0] = _writeLaneFixture(
+      "for-chain-selector-source",
+      '{"source":{"alias":"c","chainSelector":"16015286601757825753"},"dest":{"alias":"d","chainSelector":"2"}}'
+    );
+    paths[1] = _writeLaneFixture(
+      "for-chain-selector-dest",
+      '{"source":{"alias":"d","chainSelector":"2"},"dest":{"alias":"c","chainSelector":16015286601757825753}}'
+    );
+    paths[2] = _writeLaneFixture(
+      "for-chain-selector-other",
+      '{"source":{"alias":"c","chainSelector":"3"},"dest":{"alias":"d","chainSelector":"2"}}'
+    );
+
+    string[] memory forChain = ConfigLib.lanesForChain(paths, "a", 16_015_286_601_757_825_753);
+    assertEq(forChain.length, 2, "a's selector at the source of one lane and the dest of another");
+    assertEq(forChain[0], paths[0], "source selector, as a string");
+    assertEq(forChain[1], paths[1], "dest selector, as a number");
+
+    _removeLaneFixtures(paths);
+  }
+
+  /// @dev The pair `checkLaneDirections` reports: a file that names two other aliases but this
+  ///      chain's selectors declares the same direction as this chain's own lane.
+  function test_lanesForChain_keepsBothFilesOfADuplicateDirection() public {
+    string[] memory paths = new string[](2);
+    paths[0] = _writeLaneFixture(
+      "for-chain-dup-own", '{"source":{"alias":"a","chainSelector":"1"},"dest":{"alias":"b","chainSelector":"2"}}'
+    );
+    paths[1] = _writeLaneFixture(
+      "for-chain-dup-copy", '{"source":{"alias":"x","chainSelector":"1"},"dest":{"alias":"y","chainSelector":"2"}}'
+    );
+
+    assertEq(ConfigLib.lanesForChain(paths, "a", 1).length, 2, "source chain sees both files");
+    assertEq(ConfigLib.lanesForChain(paths, "b", 2).length, 2, "dest chain sees both files");
+
+    _removeLaneFixtures(paths);
+  }
+
+  function test_lanesForChain_revertsOnALaneWithoutAnAlias() public {
+    string[] memory paths = new string[](1);
+    paths[0] = _writeLaneFixture("for-chain-no-alias", '{"source":{},"dest":{"alias":"d"}}');
+
+    try this.callLanesForChain(paths, "a", 1) {
+      fail();
+    } catch Error(string memory reason) {
+      assertEq(reason, string.concat("ConfigLib: ", paths[0], " has no source.alias or no dest.alias"));
+    }
+
+    _removeLaneFixtures(paths);
+  }
+
+  /// @dev External wrapper: library internals inline, and the revert must happen in a CALL.
+  function callLanesForChain(
+    string[] calldata paths,
+    string calldata aliasName,
+    uint64 chainSelector
+  ) external view returns (string[] memory) {
+    return ConfigLib.lanesForChain(paths, aliasName, chainSelector);
+  }
+
+  function _laneEndpointsJson(
+    string memory sourceAlias,
+    string memory destAlias
+  ) private pure returns (string memory) {
+    return string.concat('{"source":{"alias":"', sourceAlias, '"},"dest":{"alias":"', destAlias, '"}}');
+  }
+
+  /// @dev Own fixture path per case: forge runs tests concurrently on a shared filesystem.
+  function _writeLaneFixture(
+    string memory caseName,
+    string memory json
+  ) private returns (string memory path) {
+    path = string.concat("out/governance/lane-", caseName, ".local.json");
+    vm.createDir("out/governance", true);
+    vm.writeFile(path, json);
+  }
+
+  function _removeLaneFixtures(
+    string[] memory paths
+  ) private {
+    for (uint256 i = 0; i < paths.length; ++i) {
+      vm.removeFile(paths[i]);
+    }
+  }
+
   function test_listLanes_skipsTemplatesAndExamples() public view {
     // Every listed path must be a .json and must NOT be a template or example,
     // regardless of how many real lane files exist locally.
