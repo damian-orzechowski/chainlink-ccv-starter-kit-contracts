@@ -98,6 +98,7 @@ CCIP API (`chainMetadata.explorer.addressPath`). It is a full URL prefix, not a 
 fragment, so addresses render as links (`<explorerAddressPath>/<address>`) with nothing
 interpolated in between; when empty or absent they render as plain code text. The zero
 address is never linked.
+It must be `https://host[:port][/path]`; otherwise the report exits `2` (MALFORMED).
 
 The API serves it as nullable. For a chain Chainlink has no explorer for, the sync
 tooling skips the field rather than blanking it, so a hand-set value survives — see

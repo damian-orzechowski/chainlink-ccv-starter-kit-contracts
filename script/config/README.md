@@ -98,7 +98,7 @@ writes nothing for that chain (not even the ungated fields):
 
 | field | refused when | override |
 |---|---|---|
-| `rmn` | a verifier in `config/deployments/<name>.json` records the current value | `ALLOW_RMN_CHANGE=true` |
+| `rmn` | always (the message lists the verifiers in `config/deployments/<name>.json`) | `ALLOW_RMN_CHANGE=true` |
 | `router` | always (lanes without an override inherit it) | `ALLOW_ROUTER_CHANGE=true` |
 
 `check` never writes; it prints `PENDING` with the override a gated change would need.

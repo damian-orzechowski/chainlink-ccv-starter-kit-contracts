@@ -60,9 +60,9 @@ something to investigate, one chain at a time.
 `router` and `rmn` are the two security-relevant fields, so `sync-chain` refuses to change
 them without an explicit override, and writes nothing for that chain when it refuses:
 
-- **`rmn`**, when a verifier recorded in `config/deployments/<alias>.json` was built on the
-  current value: `ALLOW_RMN_CHANGE=true make sync-chain CHAIN=<alias>`. Those verifiers keep
-  the old RMN, so `make drift` then flags each one until it is redeployed.
+- **`rmn`**, always: `ALLOW_RMN_CHANGE=true make sync-chain CHAIN=<alias>`. The verifiers
+  recorded in `config/deployments/<alias>.json` keep their RMN, so `make drift` then flags each
+  one until it is redeployed.
 - **`router`**, always: `ALLOW_ROUTER_CHANGE=true make sync-chain CHAIN=<alias>`. Every
   lane without a router override picks it up on the next `make apply-remote-config`.
 

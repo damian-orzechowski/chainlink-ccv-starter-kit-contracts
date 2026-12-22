@@ -21,9 +21,9 @@
 #
 #  GATE: router and rmn are the security-relevant core fields, so `sync` refuses to change
 #  either without an explicit override, and writes nothing at all when refused:
-#    - rmn: when a verifier recorded in config/deployments/<name>.json was built on the
-#      current value. rmn is an immutable constructor argument with no getter, so the new
-#      value would silently split the next deploy-verifier from its siblings.
+#    - rmn: always. rmn is an immutable constructor argument with no getter, so the new
+#      value would silently split the next deploy-verifier from the verifiers recorded in
+#      config/deployments/<name>.json, which the message lists.
 #      Override: ALLOW_RMN_CHANGE=true.
 #    - router: always. Lanes with no router override inherit it on the next configure run.
 #      Override: ALLOW_ROUTER_CHANGE=true.
@@ -115,20 +115,17 @@ gate() {
 }
 
 if grep -qx rmn <<< "$CHANGED_KEYS"; then
-    BOUND_TAGS=""
+    RECORDED=""
     if [ -f "$DEPLOYMENT_PATH" ]; then
-        BOUND_TAGS="$(jq -r --arg old "$(jq -r '.rmn' "$CONFIG_PATH")" \
-            '[.verifiers[]? | select((.args.rmn // "" | ascii_downcase) == ($old | ascii_downcase))
-              | .versionTag] | join(", ")' "$DEPLOYMENT_PATH")" || {
+        RECORDED="$(jq -r '[.verifiers[]? | "\(.versionTag) (rmn \(.args.rmn // "not recorded"))"] | join(", ")' \
+            "$DEPLOYMENT_PATH")" || {
             echo "  ERROR $NAME: could not read $DEPLOYMENT_PATH" >&2
             exit 2
         }
     fi
-    if [ -n "$BOUND_TAGS" ]; then
-        gate rmn ALLOW_RMN_CHANGE \
-            "verifier(s) $BOUND_TAGS recorded in $DEPLOYMENT_PATH were built on the current rmn, which is IMMUTABLE" \
-            "Confirm the new ARMProxy with Chainlink. If it is genuine, re-run with ALLOW_RMN_CHANGE=true and redeploy those verifiers: they keep the old RMN, make drift flags each one until then, and a new deploy-verifier would build on the new one. If it is not, leave the config as it is."
-    fi
+    gate rmn ALLOW_RMN_CHANGE \
+        "rmn is IMMUTABLE in every verifier built on it; recorded in $DEPLOYMENT_PATH: ${RECORDED:-no verifier}" \
+        "Confirm the new ARMProxy with Chainlink. If it is genuine, re-run with ALLOW_RMN_CHANGE=true and redeploy the recorded verifiers: they keep their RMN, make drift flags each one until then, and a new deploy-verifier would build on the new one. If it is not, leave the config as it is."
 fi
 
 if grep -qx router <<< "$CHANGED_KEYS"; then
@@ -153,7 +150,7 @@ trap 'rm -f "$TMP"' EXIT
 
 jqlib --slurpfile src "$FLAT_PATH" --indent 2 'include "core-fields";
     . as $cfg
-    | reduce (diffs($cfg; $src[0])[]) as $d (.; .[$d.key] = $d.source)
+    | reduce (diffs($cfg; $src[0])[]) as $d (.; .[$d.key] = stored($d.key; $d.source))
 ' "$CONFIG_PATH" > "$TMP" || exit 2
 
 # Refuse to write an empty or unparsable result over a real config.

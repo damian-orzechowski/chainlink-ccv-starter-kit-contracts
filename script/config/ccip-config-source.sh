@@ -22,7 +22,8 @@
 #                       --allow-custom-api-base, or the selector is not 1-20 digits
 #   4  NOT_FOUND        HTTP 404 - no chain for this selector
 #   5  API_UNREACHABLE  network error / timeout / 5xx (flake, not drift - retry later)
-#   6  BAD_BODY         200 but chainConfig lacks an active core entry
+#   6  BAD_BODY         200 but the body has the wrong shape, chainConfig lacks an active core
+#                       entry, or a core field is invalid (zero address, bad chainId or URL)
 #   7  NOT_EVM          the chain exists but its family is not EVM (Solana, Aptos, ...);
 #                       this kit is EVM-only (Foundry/cast, 20-byte addresses)
 #
@@ -76,7 +77,7 @@ case "$http_code" in
     200) ;;
     404)
         # The API body says why, e.g. "Network with chain selector 'X' is not supported".
-        api_msg="$(jq -r '.message // empty' "$body_file" 2> /dev/null)"
+        api_msg="$(jq -r '.message // empty' "$body_file" 2> /dev/null)" || api_msg=""
         err "NOT_FOUND: ${api_msg:-no chain for selector ${SELECTOR}} (sync-ccip-config.sh discover lists valid selectors)"
         exit 4
         ;;
@@ -95,7 +96,10 @@ jq -e . "$body_file" > /dev/null 2>&1 || {
 
 # EVM only: the catalog also serves Solana/Aptos/Canton chains. Gate on the family first
 # so a non-EVM selector fails with the real reason, not an address-shape error.
-family="$(jq -r '(.chain.chainFamily // "EVM") | ascii_downcase' "$body_file")"
+family="$(jq -r '(.chain.chainFamily // "EVM") | ascii_downcase' "$body_file")" || {
+    err "BAD_BODY: could not read .chain.chainFamily for selector ${SELECTOR} (jq error above)"
+    exit 6
+}
 if [ "$family" != "evm" ]; then
     err "NOT_EVM: selector ${SELECTOR} is a ${family} chain. This kit is EVM-only; its addresses and tooling (forge/cast) do not apply."
     exit 7
@@ -105,17 +109,24 @@ fi
 # entry for the routing/security core (router, rmn); a chain missing either is not onboardable, so it
 # fails loudly rather than write a zero. optAct(k) emits zero for the CCT-onboarding contracts that
 # are commonly absent on testnets (the caller logs a WARN, never a silent overwrite of a core field).
-jq -c '
+# router, rmn and every fee token must be non-zero; chainId must be a non-zero decimal.
+jq -c -L "$(dirname "$0")" 'include "core-fields";
   def zero: "0x0000000000000000000000000000000000000000";
   # Refuse malformed addresses from the API before they can reach config/.
   def addr(v): (v | tostring)
-    | if test("^0x[0-9a-fA-F]{40}$") then . else error("not an EVM address: \(.)") end;
+    | if hex(40) then . else error("not an EVM address: \(.)") end;
+  def nonZeroAddr(k; v): addr(v)
+    | if . == zero then error("\(k) is the zero address") else . end;
+  def chainIdOf(v): v as $v
+    | if ($v | type) == "string" or ($v | type) == "number" then ($v | tostring) else "" end
+    | if test("^[1-9][0-9]{0,19}$") then .
+      else error("chainId is not a non-zero decimal: \($v | tojson)") end;
   # Explorer metadata is nullable at every level (chainMetadata, .explorer, .addressPath).
   # Absent stays NULL, not "": the merge layer skips null source fields, so a chain the
   # API has no explorer for keeps whatever the operator set instead of being wiped.
   def httpUrl(v): if v == null then null else (v | tostring)
-    | if test("^https?://[^[:space:]]+$") then sub("/+$"; "")
-      else error("not an http(s) URL: \(.)") end end;
+    | if explorer_prefix_ok then sub("/+$"; "")
+      else error("not an https://host[:port][/path] URL: \(.)") end end;
   .chainConfig as $c
   | def act(k): (($c[k] // []) | map(select(.isActive == true))
       | if length > 1 then error("\(length) ACTIVE \(k) entries in chainConfig - refusing to pick one: \(map(.address))")
@@ -124,15 +135,15 @@ jq -c '
       | (.address // zero));
   {
     apiName: (.chain.name // error("no .chain.name in API body")),
-    chainId: (.chain.chainId | tostring),
+    chainId: chainIdOf(.chain.chainId),
     chainSelector: (.chain.chainSelector | tostring),
     chainFamily: ((.chain.chainFamily // "EVM") | ascii_downcase),
     environment: (.chain.environment // "testnet"),
-    router: addr(act("router")),
-    rmn: addr(act("rmn")),
+    router: nonZeroAddr("router"; act("router")),
+    rmn: nonZeroAddr("rmn"; act("rmn")),
     # The API serves objects (tokenAddress/tokenSymbol/decimals); the repo schema is a flat
     # address list. Absent => empty, which makes the fee scripts a logged no-op.
-    feeTokens: [(($c.feeTokens // [])[] | addr(.tokenAddress))],
+    feeTokens: [(($c.feeTokens // [])[] | nonZeroAddr("feeTokens[]"; .tokenAddress))],
     # Full URL prefix for address pages, e.g. "https://sepolia.etherscan.io/address".
     explorerAddressPath: httpUrl(.chainMetadata.explorer.addressPath),
     tokenAdminRegistry: addr(optAct("tokenAdminRegistry")),
@@ -140,6 +151,6 @@ jq -c '
     feeQuoter: addr(optAct("feeQuoter"))
   }
 ' "$body_file" || {
-    err "BAD_BODY: could not extract the CCIP-core fields for selector ${SELECTOR}. Either the response is not valid JSON, or chainConfig has no ACTIVE router/rmn entry. See the jq error above."
+    err "BAD_BODY: could not extract the CCIP-core fields for selector ${SELECTOR}. See the jq error above."
     exit 6
 }

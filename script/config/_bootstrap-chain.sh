@@ -63,8 +63,7 @@ jqlib --slurpfile src "$FLAT_PATH" --arg alias "$ALIAS" --indent 2 'include "cor
     $src[0] as $s
     | .alias = $alias
     | .chainSelector = ($s.chainSelector | tostring)
-    | reduce (seeded(.; $s)[]) as $k (.;
-        .[$k] = (if $k == "chainId" then ($s[$k] | tonumber) else $s[$k] end))
+    | reduce (seeded(.; $s)[]) as $k (.; .[$k] = stored($k; $s[$k]))
 ' "$TEMPLATE_PATH" > "$TMP" || exit 2
 
 jq -e . "$TMP" > /dev/null 2>&1 || {

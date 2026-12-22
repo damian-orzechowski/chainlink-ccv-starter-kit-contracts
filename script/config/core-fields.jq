@@ -4,6 +4,7 @@
 #  Shared by _merge-core.sh and _bootstrap-chain.sh via `jq -L. --include`, so both
 #  agree on which fields are owned and what counts as a difference. Changing the
 #  owned set means changing `core` here and nowhere else.
+#  ccip-config-source.sh and deployments-report.sh use it too, for hex and explorer_prefix_ok.
 #
 #  Load with:  jq -L "$(dirname "$0")" 'include "core-fields"; <filter>'
 # =============================================================================
@@ -21,6 +22,17 @@ def norm(k; v):
     elif k == "router" or k == "rmn" then (v | tostring | ascii_downcase)
     elif k == "explorerAddressPath" then (v | tostring | sub("/+$"; ""))
     else (v | tostring) end;
+
+# A string of 0x and $n hex digits: hex(40) is an address, hex(8) a versionTag, hex(64) a salt.
+def hex($n): type == "string" and test("^0x[0-9a-fA-F]{\($n)}$");
+
+# An explorer address prefix: https://host[:port][/path], path segments of unreserved
+# characters only.
+def explorer_prefix_ok:
+    type == "string" and test("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)*/*$");
+
+# The value a core field is written with: chainId as a number, the rest as served.
+def stored($k; v): if $k == "chainId" then (v | tonumber) else v end;
 
 # Human-readable value: strings bare, everything else as JSON.
 def render(v): if (v | type) == "string" then v else (v | tojson) end;
