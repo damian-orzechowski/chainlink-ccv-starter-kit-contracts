@@ -159,6 +159,9 @@ contract BpsFeeCommitteeVerifier is CommitteeVerifier {
   // ---------------------------------------------------------------------------
 
   /// @notice Set (or update) the bps fee policy for a destination chain.
+  /// @dev    Enabling requires a remote chain config for the destination
+  ///         (gasForVerification != 0). A paused destination (router == address(0))
+  ///         is accepted; {getFee} reverts for it until the router is set again.
   function setFeeConfig(
     uint64 destChainSelector,
     BpsFeeConfig calldata config
@@ -166,7 +169,7 @@ contract BpsFeeCommitteeVerifier is CommitteeVerifier {
     if (config.enabled && config.minFeeUSDCents == 0) revert MinFeeMustBeNonZero();
     if (config.feeBps > 10_000) revert FeeBpsTooHigh(config.feeBps);
     if (config.capUSDCents < config.minFeeUSDCents) revert CapBelowFloor(config.capUSDCents, config.minFeeUSDCents);
-    if (config.enabled && address(_getRemoteChainConfig(destChainSelector).router) == address(0)) {
+    if (config.enabled && _getRemoteChainConfig(destChainSelector).gasForVerification == 0) {
       revert RemoteChainNotSupported(destChainSelector);
     }
     s_feeConfig[destChainSelector] = config;

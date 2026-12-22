@@ -192,11 +192,11 @@ contract ApplyBpsFeeConfig is BaseScript {
       // forge-lint: disable-next-line(unused-return)
     ) = BaseVerifier(verifier).getRemoteChainConfig(lane.destSelector);
     require(
-      address(remote.router) != address(0),
+      remote.gasForVerification != 0,
       string.concat(
         "ApplyBpsFeeConfig: lane ",
         lane.laneName,
-        " enables a bps fee, but the verifier has no remote chain config (router) for its destination",
+        " enables a bps fee, but the verifier has no remote chain config for its destination",
         " - run make apply-remote-config CHAIN=",
         lane.sourceAlias,
         " TAG=",

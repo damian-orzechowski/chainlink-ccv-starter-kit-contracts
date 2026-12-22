@@ -23,6 +23,7 @@ contract ApplyBpsFeeConfigTest is Test {
   bytes4 internal constant OTHER_TAG = 0x00010001;
   uint64 internal constant DEST = 2222;
   uint64 internal constant UNCONFIGURED_DEST = 3333;
+  uint64 internal constant PAUSED_DEST = 4444;
   address internal constant ROUTER = address(0x9001);
   address internal constant TOKEN = address(0x7001);
   address internal constant OTHER_TOKEN = address(0x7002);
@@ -136,12 +137,39 @@ contract ApplyBpsFeeConfigTest is Test {
     lanes[0] = _lane("no-remote", ALIAS, UNCONFIGURED_DEST, TAG, _fee(true, 5, 50, 5000));
     vm.expectRevert(
       bytes(
-        "ApplyBpsFeeConfig: lane no-remote enables a bps fee, but the verifier has no remote chain config (router) for its destination - run make apply-remote-config CHAIN=local_chain TAG=0x00020001 first (and execute it)"
+        "ApplyBpsFeeConfig: lane no-remote enables a bps fee, but the verifier has no remote chain config for its destination - run make apply-remote-config CHAIN=local_chain TAG=0x00020001 first (and execute it)"
       )
     );
     // the expected revert is the assertion; the call returns no value
     // forge-lint: disable-next-line(unused-return)
     script.callsFor(address(bps), new Types.PriceAdapterDeployment[](0), lanes, ALIAS, TAG, false);
+  }
+
+  /// @dev One paused lane and one active lane on the same verifier: every call is staged
+  ///      and accepted, and drift is clean afterwards.
+  function test_callsFor_stagesAPausedLaneWithItsActiveSibling() public {
+    _applyPausedRemote();
+    BpsConfigLib.LaneBpsFee[] memory lanes = _pausedAndActiveLanes();
+    BaseScript.Call[] memory calls = _calls(lanes, true);
+    assertEq(calls.length, 4, "adapters + two fee configs + requireAllTokensPriced");
+
+    _execute(calls);
+    assertTrue(BpsConfigLib.feeConfigEq(bps.getFeeConfig(PAUSED_DEST), lanes[0].fee), "paused lane");
+    assertTrue(BpsConfigLib.feeConfigEq(bps.getFeeConfig(DEST), lanes[1].fee), "active lane");
+    assertEq(drift.checkBpsFees(_record("BpsFeeCommitteeVerifier"), lanes, _policies(true)), 0);
+  }
+
+  /// @dev A paused lane whose policy is already current stages nothing and does not stop
+  ///      its sibling's update.
+  function test_callsFor_unchangedPausedLaneDoesNotBlockItsSibling() public {
+    _applyPausedRemote();
+    BpsConfigLib.LaneBpsFee[] memory lanes = _pausedAndActiveLanes();
+    _execute(_calls(lanes, true));
+
+    lanes[1].fee.feeBps = 9;
+    BaseScript.Call[] memory calls = _calls(lanes, true);
+    assertEq(calls.length, 1, "only the active lane changed");
+    assertEq(calls[0].data, abi.encodeCall(BpsFeeCommitteeVerifier.setFeeConfig, (DEST, lanes[1].fee)));
   }
 
   function test_callsFor_rejectsOutOfBoundsPolicy() public {
@@ -268,6 +296,26 @@ contract ApplyBpsFeeConfigTest is Test {
   ) internal pure returns (BpsConfigLib.LaneBpsFee[] memory lanes) {
     lanes = new BpsConfigLib.LaneBpsFee[](1);
     lanes[0] = _lane("lane", ALIAS, DEST, TAG, fee);
+  }
+
+  /// @dev A remote chain config for PAUSED_DEST with a zero router.
+  function _applyPausedRemote() internal {
+    BaseVerifier.RemoteChainConfigArgs[] memory remote = new BaseVerifier.RemoteChainConfigArgs[](1);
+    remote[0] = BaseVerifier.RemoteChainConfigArgs({
+      router: IRouter(address(0)),
+      remoteChainSelector: PAUSED_DEST,
+      allowlistEnabled: false,
+      feeUSDCents: 50,
+      gasForVerification: 200_000,
+      payloadSizeBytes: 0
+    });
+    bps.applyRemoteChainConfigUpdates(remote);
+  }
+
+  function _pausedAndActiveLanes() internal pure returns (BpsConfigLib.LaneBpsFee[] memory lanes) {
+    lanes = new BpsConfigLib.LaneBpsFee[](2);
+    lanes[0] = _lane("paused", ALIAS, PAUSED_DEST, TAG, _fee(true, 8, 50, 5000));
+    lanes[1] = _lane("active", ALIAS, DEST, TAG, _fee(true, 5, 50, 5000));
   }
 
   function _adapters() internal view returns (Types.PriceAdapterDeployment[] memory adapters) {
