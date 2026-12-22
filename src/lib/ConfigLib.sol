@@ -480,6 +480,38 @@ library ConfigLib {
 
     lane.allowlist.allowlistEnabled = vm.parseJsonBool(json, ".allowlist.allowlistEnabled");
     lane.allowlist.allowedSenders = vm.parseJsonAddressArray(json, ".allowlist.allowedSenders");
+    string memory allowlistErr = allowlistError(lane.allowlist);
+    require(bytes(allowlistErr).length == 0, string.concat("ConfigLib: ", allowlistErr, " in ", path));
+  }
+
+  /// @notice Every rule `allowlist` breaks, joined by "; ", or "" when it breaks none:
+  ///         senders need allowlistEnabled, and no sender is zero or listed twice.
+  function allowlistError(
+    Types.AllowlistConfig memory allowlist
+  ) internal pure returns (string memory err) {
+    address[] memory senders = allowlist.allowedSenders;
+    if (senders.length > 0 && !allowlist.allowlistEnabled) {
+      err = _appendError(err, "allowedSenders requires allowlistEnabled=true");
+    }
+    for (uint256 i = 0; i < senders.length; ++i) {
+      if (senders[i] == address(0)) {
+        err = _appendError(err, "zero address in .allowlist.allowedSenders");
+      }
+      for (uint256 j = i + 1; j < senders.length; ++j) {
+        if (senders[i] == senders[j]) {
+          err = _appendError(
+            err, string.concat("duplicate address ", vm.toString(senders[i]), " in .allowlist.allowedSenders")
+          );
+        }
+      }
+    }
+  }
+
+  function _appendError(
+    string memory err,
+    string memory item
+  ) private pure returns (string memory) {
+    return bytes(err).length == 0 ? item : string.concat(err, "; ", item);
   }
 
   // --------------------------------------------------------------------------
@@ -531,7 +563,8 @@ library ConfigLib {
       operator.verifiers[i].allowedFinality =
         _parseAllowedFinality(json, _verifierConfigKey(i, ".allowedFinality"), path);
       operator.verifiers[i].storageLocations = vm.parseJsonStringArray(json, _verifierConfigKey(i, ".storageLocations"));
-      operator.verifiers[i].signatureConfig = _parseSignatureConfig(json, _verifierConfigKey(i, ".signatureConfig"));
+      operator.verifiers[i].signatureConfig =
+        _parseSignatureConfig(json, _verifierConfigKey(i, ".signatureConfig"), path);
       operator.verifiers[i].roles = Types.VerifierRoles({
         owner: vm.parseJsonAddress(json, _verifierConfigKey(i, ".roles.owner")),
         storageLocationsAdmin: vm.parseJsonAddress(json, _verifierConfigKey(i, ".roles.storageLocationsAdmin")),
@@ -550,6 +583,7 @@ library ConfigLib {
         string.concat("ConfigLib: zero address in factory.allowlist in ", path)
       );
     }
+    _requireNoDuplicates(operator.factory.roles.allowlist, ".factory.roles.allowlist", path);
 
     // Absent array == no price adapters declared (chains without a bps verifier).
     count = 0;
@@ -700,10 +734,28 @@ library ConfigLib {
 
   function _parseSignatureConfig(
     string memory json,
-    string memory key
+    string memory key,
+    string memory path
   ) private pure returns (Types.SignatureConfig memory config) {
     config.threshold = _toUint8(vm.parseJsonUint(json, string.concat(key, ".threshold")), key);
-    config.signers = vm.parseJsonAddressArray(json, string.concat(key, ".signers"));
+    string memory signersKey = string.concat(key, ".signers");
+    config.signers = vm.parseJsonAddressArray(json, signersKey);
+    _requireNoDuplicates(config.signers, signersKey, path);
+  }
+
+  /// @notice Reverts when `list` holds the same address twice.
+  function _requireNoDuplicates(
+    address[] memory list,
+    string memory key,
+    string memory path
+  ) private pure {
+    for (uint256 i = 0; i < list.length; ++i) {
+      for (uint256 j = i + 1; j < list.length; ++j) {
+        if (list[i] == list[j]) {
+          revert(string.concat("ConfigLib: duplicate address ", vm.toString(list[i]), " in ", key, " in ", path));
+        }
+      }
+    }
   }
 
   function _verifierConfigKey(

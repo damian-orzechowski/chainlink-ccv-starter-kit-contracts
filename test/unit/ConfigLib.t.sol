@@ -132,6 +132,89 @@ contract ConfigLibTest is Test {
     ConfigLib.requireKnownTag(tag, "test");
   }
 
+  function test_readLaneByPath_revertsOnDuplicateAllowedSender() public {
+    _expectLaneRevert(
+      "dup-sender",
+      _laneJsonWithAllowlist(
+        '"allowedSenders":["0x3000000000000000000000000000000000000001","0x3000000000000000000000000000000000000001"]'
+      ),
+      "duplicate address 0x3000000000000000000000000000000000000001 in .allowlist.allowedSenders"
+    );
+  }
+
+  function test_readLaneByPath_revertsOnSendersWithAllowlistDisabled() public {
+    _expectLaneRevert(
+      "senders-disabled",
+      _laneJsonWithAllowlist(false, '"allowedSenders":["0x3000000000000000000000000000000000000001"]'),
+      "ConfigLib: allowedSenders requires allowlistEnabled=true in out/governance/lane-senders-disabled.local.json"
+    );
+  }
+
+  function test_readLaneByPath_revertsOnZeroAllowedSender() public {
+    _expectLaneRevert(
+      "zero-sender",
+      _laneJsonWithAllowlist('"allowedSenders":["0x0000000000000000000000000000000000000000"]'),
+      "zero address in .allowlist.allowedSenders"
+    );
+  }
+
+  function test_readLaneByPath_acceptsAllowlistDisabledWithNoSenders() public {
+    string memory path = "out/governance/lane-disabled-empty.local.json";
+    vm.createDir("out/governance", true);
+    vm.writeFile(path, _laneJsonWithAllowlist(false, '"allowedSenders":[]'));
+    Types.LaneConfig memory lane = this.callReadLane(path);
+    vm.removeFile(path);
+    assertFalse(lane.allowlist.allowlistEnabled);
+    assertEq(lane.allowlist.allowedSenders.length, 0);
+  }
+
+  function test_allowlistError_listsEveryBrokenRule() public pure {
+    Types.AllowlistConfig memory allowlist;
+    allowlist.allowedSenders = new address[](3);
+    allowlist.allowedSenders[0] = address(0xA1);
+    allowlist.allowedSenders[2] = address(0xA1);
+    assertEq(
+      ConfigLib.allowlistError(allowlist),
+      string.concat(
+        "allowedSenders requires allowlistEnabled=true; ",
+        "duplicate address 0x00000000000000000000000000000000000000A1 in .allowlist.allowedSenders; ",
+        "zero address in .allowlist.allowedSenders"
+      )
+    );
+  }
+
+  function test_allowlistError_emptyForAValidAllowlist() public pure {
+    Types.AllowlistConfig memory allowlist;
+    allowlist.allowlistEnabled = true;
+    allowlist.allowedSenders = new address[](1);
+    allowlist.allowedSenders[0] = address(0xA1);
+    assertEq(ConfigLib.allowlistError(allowlist), "");
+  }
+
+  function _laneJsonWithAllowlist(
+    string memory allowedSendersLine
+  ) private pure returns (string memory) {
+    return _laneJsonWithAllowlist(true, allowedSendersLine);
+  }
+
+  function _laneJsonWithAllowlist(
+    bool allowlistEnabled,
+    string memory allowedSendersLine
+  ) private pure returns (string memory) {
+    return string.concat(
+      '{"name":"tmp-lane",',
+      '"source":{"alias":"a","chainSelector":"1"},',
+      '"dest":{"alias":"b","chainSelector":"2"},',
+      '"versionTag":"0x00010001",',
+      '"remoteChainConfig":{"router":"0x0000000000000000000000000000000000000000",',
+      '"feeUSDCents":0,"gasForVerification":200000,"payloadSizeBytes":0},',
+      '"allowlist":{"allowlistEnabled":',
+      allowlistEnabled ? "true," : "false,",
+      allowedSendersLine,
+      "}}"
+    );
+  }
+
   function _laneJsonWithVersionTagLine(
     string memory versionTagLine
   ) private pure returns (string memory) {
@@ -209,6 +292,17 @@ contract ConfigLibTest is Test {
         '"allowlist":["0x0000000000000000000000000000000000000000"]}}'
       ),
       "zero address in factory.allowlist"
+    );
+  }
+
+  function test_readOperatorByPath_revertsOnDuplicateInFactoryAllowlist() public {
+    _expectRolesRevert(
+      "dup-in-allowlist",
+      _rolesJson(
+        '"factory":{"roles":{"owner":"0x2000000000000000000000000000000000000001",'
+        '"allowlist":["0x2000000000000000000000000000000000000001","0x2000000000000000000000000000000000000001"]}}'
+      ),
+      "duplicate address 0x2000000000000000000000000000000000000001 in .factory.roles.allowlist"
     );
   }
 
@@ -307,14 +401,52 @@ contract ConfigLibTest is Test {
     _expectOperatorRevert("finality-over", '"allowedFinality":{"minBlockDepth":65536},', "must be 1..65535");
   }
 
+  /// @dev Declared [A, A, B, C] with threshold 3 is rejected at load.
+  function test_readOperatorByPath_revertsOnDuplicateSigner() public {
+    _expectRolesRevert(
+      "dup-signer",
+      _operatorJson(
+        '"allowedFinality":{},',
+        '"signatureConfig":{"threshold":3,"signers":["0x1000000000000000000000000000000000000001",'
+        '"0x1000000000000000000000000000000000000001","0x1000000000000000000000000000000000000002",'
+        '"0x1000000000000000000000000000000000000003"]},'
+      ),
+      "duplicate address 0x1000000000000000000000000000000000000001 in .verifiers[0].signatureConfig.signers"
+    );
+  }
+
+  function test_readOperatorByPath_parsesDistinctSigners() public {
+    string memory path = "out/governance/operator-distinct-signers.local.json";
+    vm.createDir("out/governance", true);
+    vm.writeFile(
+      path,
+      _operatorJson(
+        '"allowedFinality":{},',
+        '"signatureConfig":{"threshold":2,"signers":["0x1000000000000000000000000000000000000001",'
+        '"0x1000000000000000000000000000000000000002","0x1000000000000000000000000000000000000003"]},'
+      )
+    );
+    Types.OperatorConfig memory operator = ConfigLib.readOperatorByPath(path);
+    vm.removeFile(path);
+    assertEq(operator.verifiers[0].signatureConfig.signers.length, 3, "three signers");
+    assertEq(operator.verifiers[0].signatureConfig.threshold, 2, "threshold");
+  }
+
   function _operatorJson(
     string memory allowedFinalityLine
+  ) private pure returns (string memory) {
+    return _operatorJson(allowedFinalityLine, '"signatureConfig":{"threshold":0,"signers":[]},');
+  }
+
+  function _operatorJson(
+    string memory allowedFinalityLine,
+    string memory signatureConfigLine
   ) private pure returns (string memory) {
     return string.concat(
       '{"alias":"tmp-operator","verifiers":[{"versionTag":"0x00010001",',
       allowedFinalityLine,
       '"storageLocations":["https://aggregator.example/ccv"],',
-      '"signatureConfig":{"threshold":0,"signers":[]},',
+      signatureConfigLine,
       '"roles":{"owner":"0x2000000000000000000000000000000000000001",',
       '"storageLocationsAdmin":"0x2000000000000000000000000000000000000002",',
       '"allowlistAdmin":"0x2000000000000000000000000000000000000003",',

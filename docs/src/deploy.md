@@ -226,7 +226,7 @@ stock `CommitteeVerifier`. `make drift` compares all three against the chain.
 Order on each chain:
 
 1. `make deploy-price-adapter` for each token.
-2. `make deploy-bps-verifier`, then the usual configure steps, `apply-remote-config` first.
+2. `make deploy-bps-verifier`, then the usual configure steps, `apply-remote-config` before `apply-bps-config`.
 3. `make apply-bps-config`. Re-run it after adding an adapter or editing a `bpsFeeConfig`.
 
 ### Retiring a price adapter

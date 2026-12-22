@@ -16,7 +16,8 @@ source or destination is the target chain. There is no chain enumerator, so noth
 across chains. Configuring both sides of a lane means running the relevant scripts twice,
 once per chain, with that chain's RPC.
 
-Order does not matter. Each script writes disjoint state, so they can be applied and
+Order does not matter, with one exception: to turn a lane's allowlist on, run
+`apply-allowlists` before `apply-remote-config`. Otherwise they can be applied and
 re-applied in any sequence — but **each must be signed by whoever holds the role that call
 requires on that chain**. There is no wrapper script: run them one at a time, switching
 signer (or Safe) when the role changes. See [the full flow](full-flow.md#3-configure--per-chain-grouped-by-caller)
@@ -148,8 +149,8 @@ chain is the source or destination; the tag must match each lane's `versionTag` 
 TAG=0x00010001   # example — use your catalogued tag throughout
 
 # on the lane's SOURCE chain
-make apply-remote-config  CHAIN=sepolia TAG=$TAG RPC_URL=$SEPOLIA_RPC_URL OUTPUT_MODE=EOA
 make apply-allowlists     CHAIN=sepolia TAG=$TAG RPC_URL=$SEPOLIA_RPC_URL OUTPUT_MODE=EOA
+make apply-remote-config  CHAIN=sepolia TAG=$TAG RPC_URL=$SEPOLIA_RPC_URL OUTPUT_MODE=EOA
 
 # on the lane's DEST chain
 make apply-signature-configs CHAIN=base_sepolia TAG=$TAG RPC_URL=$BASE_SEPOLIA_RPC_URL OUTPUT_MODE=EOA
@@ -164,11 +165,12 @@ each lane's `bpsFeeConfig`. See [BPS fee configuration](deploy.md#bps-fee-config
   arrival. A zero `router` here is the **only outbound pause** in the system, so the script
   warns rather than refusing; `make pause-lane LANE=<name>` sets it for one lane and
   records it in the lane file. `gasForVerification` must be non-zero or `BaseVerifier`
-  reverts `DestGasCannotBeZero`.
+  reverts `DestGasCannotBeZero`. It also writes `allowlistEnabled`, but refuses to turn it
+  on: `apply-allowlists` does that, in the same call that adds the senders.
 - **`ApplyAllowlistUpdates`** — which senders on this chain may send to each destination.
   `allowedSenders` is the desired **full** set: the script reads the on-chain set, stages
   only the delta, and a sender on-chain that the lane file does not list is removed. The
-  contract only accepts adds while the allowlist is enabled, so the script refuses a
+  contract only accepts adds while the allowlist is enabled, so every script refuses a
   non-empty `allowedSenders` with `allowlistEnabled: false`.
 - **`ApplySignatureConfigs`** — the committee that verifies messages arriving *from* each
   source, read from that source's operator file so every destination applies the same

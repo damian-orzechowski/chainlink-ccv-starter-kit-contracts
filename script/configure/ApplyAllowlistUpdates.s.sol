@@ -65,6 +65,8 @@ contract ApplyAllowlistUpdates is BaseScript {
 
   /// @notice The args a run would stage: one entry per lane whose SOURCE is `chainAlias`
   ///         and whose tag is `versionTag`, minus the lanes already current on-chain.
+  /// @dev Reverts when a matched lane fails _assertValidConfig. That covers a duplicate sender, so
+  ///      `lanes` need not come from ConfigLib.
   /// @return args The entries to send, in lane order. Its length IS the staged count.
   /// @return matched How many lanes the filters selected, staged or not.
   function argsFor(
@@ -190,15 +192,8 @@ contract ApplyAllowlistUpdates is BaseScript {
     Types.LaneConfig memory lane
   ) internal pure {
     require(lane.dest.chainSelector != 0, "ApplyAllowlistUpdates: destChainSelector cannot be zero");
-    address[] memory senders = lane.allowlist.allowedSenders;
-    if (senders.length > 0) {
-      require(lane.allowlist.allowlistEnabled, "ApplyAllowlistUpdates: allowedSenders requires allowlistEnabled=true");
-    }
-    for (uint256 i = 0; i < senders.length; ++i) {
-      require(senders[i] != address(0), "ApplyAllowlistUpdates: zero-address sender in allowedSenders");
-      for (uint256 j = i + 1; j < senders.length; ++j) {
-        require(senders[i] != senders[j], "ApplyAllowlistUpdates: duplicate sender in allowedSenders");
-      }
-    }
+    // ConfigLib applies the same rules on load; this covers lanes passed to argsFor directly.
+    string memory err = ConfigLib.allowlistError(lane.allowlist);
+    require(bytes(err).length == 0, string.concat("ApplyAllowlistUpdates: lane ", lane.name, ": ", err));
   }
 }

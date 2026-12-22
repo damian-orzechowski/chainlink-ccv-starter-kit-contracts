@@ -102,6 +102,7 @@ One file per direction: a second file with the same source and dest (even under 
   // -> applyAllowlistUpdates, keyed by DEST chain selector.
   //    allowedSenders is the desired FULL set; the script stages only the delta.
   //    Listing senders requires allowlistEnabled: true.
+  //    To turn it on, run apply-allowlists before apply-remote-config.
   "allowlist": {
     "allowlistEnabled": false,
     "allowedSenders":   []

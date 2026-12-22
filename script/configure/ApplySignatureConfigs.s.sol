@@ -92,6 +92,8 @@ contract ApplySignatureConfigs is BaseScript {
   /// @dev The two filters pin exactly what verifierByTag keys on (dest alias, tag), so
   ///      every matched lane resolves to the caller's `verifier` and the configs go out
   ///      as ONE call. Loosen either filter and this batching stops being safe.
+  ///      Reverts when a matched lane fails _assertValidConfig. That covers a duplicate signer, so
+  ///      `lanes` need not come from ConfigLib.
   /// @return configs The entries to send, in lane order. Its length IS the staged count.
   /// @return matched How many lanes the filters selected, staged or not.
   function configsFor(
@@ -287,6 +289,7 @@ contract ApplySignatureConfigs is BaseScript {
     for (uint256 i = 0; i < signerCount; ++i) {
       require(signers[i] != address(0), "ApplySignatureConfigs: zero-address signer");
       for (uint256 j = i + 1; j < signerCount; ++j) {
+        // ConfigLib rejects a duplicate on load; this covers lanes passed to configsFor directly.
         require(signers[i] != signers[j], "ApplySignatureConfigs: duplicate signer");
       }
     }

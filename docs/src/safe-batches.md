@@ -76,7 +76,8 @@ signers out of band.
 
 Batches can be imported and executed in any order:
 
-- The configure batches write disjoint state.
+- The configure batches, with one exception: to turn a lane's allowlist on, execute the
+  `apply-allowlists` batch before building `apply-remote-config`.
 - The two-step handover is enforced **on-chain** — `acceptOwnership()` reverts unless the
   caller is already the pending holder, so an early accept fails harmlessly.
 
