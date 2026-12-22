@@ -25,7 +25,7 @@ make validate-config
 
 Parses **every** real file under `config/` through the same strict loaders the action
 scripts use — one `[PASS]`/`[FAIL]` line per file — and cross-checks each lane: endpoint
-chain configs exist and agree on the selector, filenames equal the declared names, and
+chain configs exist and agree on the selector, an explicit lane router is the source chain's, filenames equal the declared names, and
 each endpoint's operator file carries a `verifiers[]` entry for the lane's tag and the
 source's entry declares a committee for it. Where both
 directions of a lane exist — two files pair when each one's `source.alias` is the other's
@@ -71,7 +71,7 @@ than the alias, a missing deployment record — exits 2, never 1, so CI can dist
 "the check broke" from real drift. Both drift and parity verify the connected chainid
 against the chain config before reading anything.
 
-Because the chainid has already matched, a recorded verifier, resolver or factory with **no
+Because the chainid has already matched, a recorded verifier, resolver, factory or price adapter with **no
 code** on that chain is a bad record, not a bad RPC: a `--broadcast` deploy whose
 transaction never landed (forge writes the record before sending), a deploy against a fork
 with the same chainid, a copy of another chain's file, or a hand-edited entry. Drift reports
@@ -108,11 +108,13 @@ make parity LANE=sepolia-to-base_sepolia SOURCE_RPC=$SEPOLIA_RPC_URL DEST_RPC=$B
 
 Runs three legs and aggregates the worst result:
 
-1. **`runConfig`** — config against config, no RPC. Selector agreement, lane `versionTag`
+1. **`runConfig`** — config against config, no RPC. Selector agreement, an explicit lane router equal to the source chain's, lane `versionTag`
    recorded on both chains, recorded resolver salts and addresses identical,
    nothing left unrecorded, `gasForVerification` non-zero.
 2. **`runSource`** — on the source chain: the outbound implementation for the destination
-   selector, and the remote chain config.
+   selector, that verifier's own `versionTag` against the lane's, the remote chain config and
+   sender allowlist, and on a bps verifier the lane's fee config, `requireAllTokensPriced` and
+   the recorded price adapters. These are `DriftCheck`'s own comparisons, run for this lane only.
 3. **`runDest`** — on the destination chain: the inbound implementation for the **lane's**
    `versionTag`, that the destination verifier's own immutable tag matches, and the signer
    set keyed by the source selector.
@@ -120,6 +122,7 @@ Runs three legs and aggregates the worst result:
 Same exit codes as drift, so one CI shape covers both.
 
 `router = 0` is reported as a NOTE, not a mismatch. It is the legitimate paused state.
+Any other explicit router that is not the source chain's is a mismatch.
 
 ### "Parity" means two chains, not two directions
 
@@ -146,8 +149,9 @@ make parity-config LANE=sepolia-to-base_sepolia
 That makes it the cheapest gate you have — it catches a stale selector, a diverged
 `versionTag` or recorded salt, or a missing deployment record before anyone spends gas,
 and it can run on every PR. It even runs **before anything is deployed**: a missing
-deployment record is reported as a pre-deploy NOTE and the record comparisons are
-skipped, while the config-vs-config checks still gate the lane. The other two legs need
+deployment record on both chains is reported as a pre-deploy NOTE and the record comparisons are
+skipped, while the config-vs-config checks still gate the lane. A record on one chain only
+is a mismatch, and that record is still checked for the lane. The other two legs need
 the live chains.
 
 ### What must exist on disk
@@ -156,8 +160,8 @@ the live chains.
 |---|---|
 | `config/operator/lanes/<lane>.json` | one file — the direction being checked |
 | `config/chains/<source>.json`, `config/chains/<dest>.json` | both, for the selector comparisons |
-| `config/operator/chains/<source>.json` | `runDest` only: the committee for the lane's tag |
-| `config/deployments/<source>.json`, `config/deployments/<dest>.json` | both, for the recorded-address comparisons — `runConfig` alone tolerates a missing one (pre-deploy NOTE) |
+| `config/operator/chains/<source>.json` | `runDest`: the committee for the lane's tag; `runSource`: `requireAllTokensPriced`, when declared |
+| `config/deployments/<source>.json`, `config/deployments/<dest>.json` | both, for the recorded-address comparisons — `runConfig` alone tolerates both missing (pre-deploy NOTE); one missing is a mismatch |
 
 The expected tag is the one the lane file pins; `runDest` also reads the **source's**
 operator entry for that tag, for the committee keyed by the source selector.

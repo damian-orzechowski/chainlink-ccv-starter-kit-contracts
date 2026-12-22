@@ -353,7 +353,8 @@ contract ValidateConfig is Script {
   /// @dev Per endpoint: the chain file must exist and agree on the selector, and the
   ///      operator file must carry a verifiers[] entry for the lane's tag — DeployVerifier
   ///      refuses without one, so a gap here fails the ceremony later anyway. The source
-  ///      must also declare the committee every destination applies for this lane.
+  ///      must also declare the committee every destination applies for this lane, and an
+  ///      explicit non-zero lane router must equal the source chain file's router.
   function _checkLaneEndpoint(
     string memory lanePath,
     Types.LaneConfig memory lane,
@@ -378,6 +379,7 @@ contract ValidateConfig is Script {
         string.concat(side, " selector does not match ", chainPath, " - the chain file is API-synced; fix the lane")
       );
     }
+    if (_eq(side, "source")) _checkLaneRouter(lanePath, lane, chainConfig);
     Types.OperatorConfig memory operator = ConfigLib.readOperatorOrEmpty(aliasName);
     if (!ConfigLib.hasVerifierConfigTag(operator, lane.versionTag)) {
       _fail(
@@ -406,6 +408,31 @@ contract ValidateConfig is Script {
         )
       );
     }
+  }
+
+  /// @notice One endpoint's checks alone, on a lane the caller supplies: the lane's source
+  ///         endpoint when `side` is "source", its dest endpoint otherwise.
+  /// @dev Reverts `ValidationFailed` like `run()` when any check fails.
+  function checkLaneEndpoint(
+    Types.LaneConfig memory lane,
+    string memory side
+  ) external {
+    string memory lanePath = string.concat(LANES_DIR, lane.name, ".json");
+    if (_eq(side, "source")) {
+      _checkLaneEndpoint(lanePath, lane, lane.source.aliasName, lane.source.chainSelector, side);
+    } else {
+      _checkLaneEndpoint(lanePath, lane, lane.dest.aliasName, lane.dest.chainSelector, side);
+    }
+    if (s_failures > 0) revert ValidationFailed(s_failures);
+  }
+
+  function _checkLaneRouter(
+    string memory lanePath,
+    Types.LaneConfig memory lane,
+    Types.ChainConfig memory sourceChain
+  ) private {
+    string memory routerError = ConfigLib.laneRouterError(lane, sourceChain);
+    if (bytes(routerError).length != 0) _fail(lanePath, routerError);
   }
 
   /// @dev Bps-only keys, reported against the same file. Silent when the file has none.

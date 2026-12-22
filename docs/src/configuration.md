@@ -99,7 +99,7 @@ The router is the **local** router of whichever chain is the *source* — not th
 chain's router. You normally don't write it at all: leave `remoteChainConfig.router` out
 of the lane file and it is inherited from the source chain's `chains/<alias>.json`, which
 is kept correct by the [sync tooling](#where-the-chainlink-fields-come-from). Set it explicitly only to
-`0x0`, to pause the lane.
+`0x0`, to pause the lane; `make validate-config` and `make parity-config` report any other value that is not the source chain's router.
 
 The two directions have separate committees: A → B uses the `signatureConfig` on A's
 entry for the tag, B → A uses B's. Every destination of one source applies that source's

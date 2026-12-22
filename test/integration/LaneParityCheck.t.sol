@@ -2,8 +2,13 @@
 pragma solidity 0.8.26;
 
 import {LaneParityCheck} from "../../script/governance/LaneParityCheck.s.sol";
+import {BpsFeeCommitteeVerifier} from "../../src/bps/BpsFeeCommitteeVerifier.sol";
+import {BpsFeeConfig} from "../../src/bps/BpsFeeConfig.sol";
+import {BpsConfigLib} from "../../src/lib/BpsConfigLib.sol";
 import {Types} from "../../src/lib/Types.sol";
+import {MockPriceAdapter} from "../mocks/MockPriceAdapter.sol";
 import {CommitteeVerifierSetup} from "./CommitteeVerifierSetup.t.sol";
+import {CommitteeVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/CommitteeVerifier.sol";
 import {VersionedVerifierResolver} from "@chainlink/contracts-ccip/contracts/ccvs/VersionedVerifierResolver.sol";
 import {BaseVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/components/BaseVerifier.sol";
 import {
@@ -28,6 +33,8 @@ contract LaneParityCheckTest is CommitteeVerifierSetup {
   uint64 internal constant DEST_SELECTOR = 2222;
 
   address internal constant ROUTER = address(0x9001);
+  address internal constant SENDER = address(0x5E1);
+  address internal constant TOKEN = address(0x7001);
   uint16 internal constant FEE_USD_CENTS = 25;
   uint32 internal constant GAS_FOR_VERIFICATION = 200_000;
   uint16 internal constant PAYLOAD_SIZE_BYTES = 96;
@@ -164,10 +171,57 @@ contract LaneParityCheckTest is CommitteeVerifierSetup {
     assertEq(script.checkConfigParity(lane, _srcChain(), _dstChain(), _dep(), _dep()), 0, "paused lane is not drift");
   }
 
+  /// @dev An explicit router other than the source chain's: drift and the source leg
+  ///      both compare it with itself, and every send reverts CallerIsNotARampOnRouter.
+  function test_configParity_explicitRouterIsNotTheSourceChainRouter() public view {
+    Types.LaneConfig memory lane = _lane();
+    lane.remote.router = address(0xBAD);
+    assertEq(script.checkConfigParity(lane, _srcChain(), _dstChain(), _dep(), _dep()), 1, "stale or foreign router");
+  }
+
+  /// @dev The dest chain's router is the likeliest wrong value: the lane file names that chain.
+  function test_configParity_destChainRouterOnTheLane() public view {
+    Types.ChainConfig memory destChain = _dstChain();
+    destChain.router = address(0xD0D);
+    Types.LaneConfig memory lane = _lane();
+    lane.remote.router = destChain.router;
+    assertEq(script.checkConfigParity(lane, _srcChain(), destChain, _dep(), _dep()), 1, "dest router on the lane");
+  }
+
   function test_configParity_missingDeploymentRecords() public view {
     Types.Deployment memory empty;
     // dest verifier + dest resolver unrecorded, plus the resolver-address comparison.
     assertEq(script.checkConfigParity(_lane(), _srcChain(), _dstChain(), _dep(), empty), 3, "each gap counted");
+  }
+
+  function test_deploymentRecords_noRecordOnEitherChainIsPreDeploy() public view {
+    Types.Deployment memory empty;
+    assertEq(script.checkDeploymentRecords(_lane(), empty, empty, false, false), 0, "pre-deploy is not drift");
+  }
+
+  function test_deploymentRecords_bothRecordedComparesBoth() public view {
+    Types.Deployment memory destDeployment = _dep();
+    destDeployment.resolverParams.salt = bytes32(uint256(999));
+    assertEq(script.checkDeploymentRecords(_lane(), _dep(), destDeployment, true, true), 1, "salt divergence");
+  }
+
+  /// @dev The source is deployed and its record covers the lane; the dest record does not
+  ///      exist (never deployed, or saved under another name).
+  function test_deploymentRecords_destRecordMissing() public view {
+    Types.Deployment memory empty;
+    assertEq(script.checkDeploymentRecords(_lane(), _dep(), empty, true, false), 1, "missing dest record");
+  }
+
+  /// @dev The recorded side is still checked for the lane: here it records another tag.
+  function test_deploymentRecords_sourceRecordMissingAndDestLacksTheLaneTag() public view {
+    Types.Deployment memory empty;
+    Types.Deployment memory destDeployment = _dep();
+    destDeployment.verifiers[0].versionTag = VERSION_TAG_V2;
+    assertEq(
+      script.checkDeploymentRecords(_lane(), empty, destDeployment, false, true),
+      2,
+      "missing source record + dest lacks the lane's verifier"
+    );
   }
 
   function test_configParity_countsEveryMismatchInOnePass() public view {
@@ -186,20 +240,46 @@ contract LaneParityCheckTest is CommitteeVerifierSetup {
   // ===========================================================================
 
   function test_sourceSide_clean() public view {
-    assertEq(script.checkSourceSide(_lane(), _dep()), 0, "source side wired");
+    assertEq(_checkSource(_lane(), _dep()), 0, "source side wired");
   }
 
   function test_sourceSide_missingOutboundImplementation() public view {
     Types.LaneConfig memory lane = _lane();
     lane.dest.chainSelector = 7777; // never registered
     // Missing outbound impl, plus the unconfigured remote chain config reads back zeroed.
-    assertGt(script.checkSourceSide(lane, _dep()), 1, "unregistered dest is multiple mismatches");
+    assertGt(_checkSource(lane, _dep()), 1, "unregistered dest is multiple mismatches");
   }
 
   function test_sourceSide_routerMismatch() public view {
     Types.LaneConfig memory lane = _lane();
     lane.remote.router = address(0xBAD);
-    assertEq(script.checkSourceSide(lane, _dep()), 1, "router mismatch");
+    assertEq(_checkSource(lane, _dep()), 1, "router mismatch");
+  }
+
+  /// @dev A record that files the v2 verifier under the lane's v1 tag, with the outbound map
+  ///      agreeing with the record: only the verifier's own tag shows the mismatch.
+  function test_sourceSide_recordedVerifierReportsAnotherTag() public {
+    _deploySecondVerifier();
+    BaseVerifier.RemoteChainConfigArgs[] memory remotes = new BaseVerifier.RemoteChainConfigArgs[](1);
+    remotes[0] = BaseVerifier.RemoteChainConfigArgs({
+      router: IRouter(ROUTER),
+      remoteChainSelector: DEST_SELECTOR,
+      allowlistEnabled: false,
+      feeUSDCents: FEE_USD_CENTS,
+      gasForVerification: GAS_FOR_VERIFICATION,
+      payloadSizeBytes: PAYLOAD_SIZE_BYTES
+    });
+    verifierV2.applyRemoteChainConfigUpdates(remotes);
+    VersionedVerifierResolver.OutboundImplementationArgs[] memory outbound =
+      new VersionedVerifierResolver.OutboundImplementationArgs[](1);
+    outbound[0] = VersionedVerifierResolver.OutboundImplementationArgs({
+      destChainSelector: DEST_SELECTOR, verifier: address(verifierV2)
+    });
+    resolver.applyOutboundImplementationUpdates(outbound);
+
+    Types.Deployment memory deployment = _dep();
+    deployment.verifiers[0].addr = address(verifierV2);
+    assertEq(_checkSource(_lane(), deployment), 1, "verifier tag differs from the lane tag");
   }
 
   /// @dev Direction check: the signer set is NOT a source-side concern. It is not a lane
@@ -208,7 +288,81 @@ contract LaneParityCheckTest is CommitteeVerifierSetup {
     Types.LaneCommittee memory entry = _entry();
     entry.committee.threshold = 99;
     entry.committee.signers = new address[](0);
-    assertEq(script.checkSourceSide(entry.lane, _dep()), 0, "signatures are a dest-side concern");
+    assertEq(_checkSource(entry.lane, _dep()), 0, "signatures are a dest-side concern");
+  }
+
+  function test_sourceSide_allowlistDeclaredButNotApplied() public view {
+    Types.LaneConfig memory lane = _lane();
+    lane.allowlist.allowlistEnabled = true;
+    lane.allowlist.allowedSenders = new address[](1);
+    lane.allowlist.allowedSenders[0] = SENDER;
+    assertEq(_checkSource(lane, _dep()), 2, "allowlistEnabled + allowedSenders");
+  }
+
+  function test_sourceSide_allowlistApplied() public {
+    Types.LaneConfig memory lane = _lane();
+    lane.allowlist.allowlistEnabled = true;
+    lane.allowlist.allowedSenders = new address[](1);
+    lane.allowlist.allowedSenders[0] = SENDER;
+    _applyAllowlist(true, lane.allowlist.allowedSenders, new address[](0));
+    assertEq(_checkSource(lane, _dep()), 0, "allowlist matches");
+  }
+
+  /// @dev A sender the lane file removed but the chain still allows.
+  function test_sourceSide_removedSenderStillAllowed() public {
+    address[] memory onChain = new address[](2);
+    onChain[0] = SENDER;
+    onChain[1] = address(0x5E2);
+    _applyAllowlist(true, onChain, new address[](0));
+    Types.LaneConfig memory lane = _lane();
+    lane.allowlist.allowlistEnabled = true;
+    lane.allowlist.allowedSenders = new address[](1);
+    lane.allowlist.allowedSenders[0] = SENDER;
+    assertEq(_checkSource(lane, _dep()), 1, "sender set");
+  }
+
+  /// @dev The lane declares a bps policy on a stock verifier: it can never be applied.
+  function test_sourceSide_bpsFeeDeclaredOnAStockVerifier() public view {
+    assertEq(
+      script.checkSourceSide(_lane(), _dep(), _fee(true, 5, 50, 5000), _policies(false)),
+      1,
+      "bps settings on a stock verifier"
+    );
+  }
+
+  /// @dev apply-remote-config ran, apply-bps-config did not: the fee policy, the strict
+  ///      switch and the recorded adapter are each reported.
+  function test_sourceSide_bpsSettingsNotApplied() public {
+    Types.Deployment memory deployment = _useBpsVerifier();
+    assertEq(
+      script.checkSourceSide(_lane(), deployment, _fee(true, 5, 50, 5000), _policies(true)),
+      3,
+      "fee config + requireAllTokensPriced + price adapter"
+    );
+  }
+
+  function test_sourceSide_bpsSettingsApplied() public {
+    Types.Deployment memory deployment = _useBpsVerifier();
+    BpsFeeCommitteeVerifier bps = BpsFeeCommitteeVerifier(deployment.verifiers[0].addr);
+    bps.setFeeConfig(DEST_SELECTOR, _fee(true, 5, 50, 5000));
+    bps.setRequireAllTokensPriced(true);
+    bps.setPriceAdapter(TOKEN, MockPriceAdapter(deployment.priceAdapters[0].addr));
+    assertEq(
+      script.checkSourceSide(_lane(), deployment, _fee(true, 5, 50, 5000), _policies(true)), 0, "bps settings match"
+    );
+  }
+
+  /// @dev Only the lane's own fee config is read: another destination's policy on the same
+  ///      verifier is not this lane's concern.
+  function test_sourceSide_bpsIgnoresOtherDestinations() public {
+    Types.Deployment memory deployment = _useBpsVerifier();
+    BpsFeeCommitteeVerifier bps = BpsFeeCommitteeVerifier(deployment.verifiers[0].addr);
+    bps.setPriceAdapter(TOKEN, MockPriceAdapter(deployment.priceAdapters[0].addr));
+    BaseVerifier.RemoteChainConfigArgs[] memory remotes = new BaseVerifier.RemoteChainConfigArgs[](1);
+    remotes[0] = _remote(4444);
+    bps.applyRemoteChainConfigUpdates(remotes);
+    bps.setFeeConfig(4444, _fee(true, 5, 50, 5000));
+    assertEq(script.checkSourceSide(_lane(), deployment, _noFee(), _policies(false)), 0, "other lane's fee ignored");
   }
 
   // ===========================================================================
@@ -289,7 +443,7 @@ contract LaneParityCheckTest is CommitteeVerifierSetup {
     vm.expectRevert("LaneParityCheck: no code at source verifier (wrong RPC?)");
     // called for its expected revert; the return is irrelevant
     // forge-lint: disable-next-line(unused-return)
-    script.checkSourceSide(_lane(), deployment);
+    _checkSource(_lane(), deployment);
   }
 
   function test_destSide_unreachableReverts() public {
@@ -304,6 +458,90 @@ contract LaneParityCheckTest is CommitteeVerifierSetup {
   // ===========================================================================
   //  fixtures
   // ===========================================================================
+
+  /// @dev The source leg with no bps settings declared, as for a stock verifier.
+  function _checkSource(
+    Types.LaneConfig memory lane,
+    Types.Deployment memory deployment
+  ) internal view returns (uint256) {
+    return script.checkSourceSide(lane, deployment, _noFee(), _policies(false));
+  }
+
+  function _noFee() internal pure returns (BpsFeeConfig memory) {
+    return _fee(false, 0, 0, 0);
+  }
+
+  function _fee(
+    bool enabled,
+    uint16 feeBps,
+    uint16 minFee,
+    uint16 cap
+  ) internal pure returns (BpsFeeConfig memory) {
+    return BpsFeeConfig({enabled: enabled, feeBps: feeBps, minFeeUSDCents: minFee, capUSDCents: cap});
+  }
+
+  function _policies(
+    bool requireAll
+  ) internal pure returns (BpsConfigLib.VerifierBpsPolicy[] memory policies) {
+    policies = new BpsConfigLib.VerifierBpsPolicy[](1);
+    policies[0] = BpsConfigLib.VerifierBpsPolicy({versionTag: VERSION_TAG, requireAllTokensPriced: requireAll});
+  }
+
+  function _remote(
+    uint64 destSelector
+  ) internal pure returns (BaseVerifier.RemoteChainConfigArgs memory) {
+    return BaseVerifier.RemoteChainConfigArgs({
+      router: IRouter(ROUTER),
+      remoteChainSelector: destSelector,
+      allowlistEnabled: false,
+      feeUSDCents: FEE_USD_CENTS,
+      gasForVerification: GAS_FOR_VERIFICATION,
+      payloadSizeBytes: PAYLOAD_SIZE_BYTES
+    });
+  }
+
+  function _applyAllowlist(
+    bool enabled,
+    address[] memory added,
+    address[] memory removed
+  ) internal {
+    BaseVerifier.AllowlistConfigArgs[] memory args = new BaseVerifier.AllowlistConfigArgs[](1);
+    args[0] = BaseVerifier.AllowlistConfigArgs({
+      destChainSelector: DEST_SELECTOR,
+      allowlistEnabled: enabled,
+      addedAllowlistedSenders: added,
+      removedAllowlistedSenders: removed
+    });
+    verifier.applyAllowlistUpdates(args);
+  }
+
+  /// @dev A BpsFeeCommitteeVerifier for the lane's tag, with the remote chain config applied
+  ///      and registered as the outbound implementation, and one recorded price adapter.
+  function _useBpsVerifier() internal returns (Types.Deployment memory deployment) {
+    string[] memory storageLocations = new string[](1);
+    storageLocations[0] = "https://aggregator.example/ccv";
+    BpsFeeCommitteeVerifier bps = new BpsFeeCommitteeVerifier(
+      CommitteeVerifier.DynamicConfig({feeAggregator: FEE_AGGREGATOR, allowlistAdmin: address(this)}),
+      storageLocations,
+      RMN,
+      VERSION_TAG
+    );
+    BaseVerifier.RemoteChainConfigArgs[] memory remotes = new BaseVerifier.RemoteChainConfigArgs[](1);
+    remotes[0] = _remote(DEST_SELECTOR);
+    bps.applyRemoteChainConfigUpdates(remotes);
+    VersionedVerifierResolver.OutboundImplementationArgs[] memory outbound =
+      new VersionedVerifierResolver.OutboundImplementationArgs[](1);
+    outbound[0] =
+      VersionedVerifierResolver.OutboundImplementationArgs({destChainSelector: DEST_SELECTOR, verifier: address(bps)});
+    resolver.applyOutboundImplementationUpdates(outbound);
+
+    deployment = _dep();
+    deployment.verifiers[0].addr = address(bps);
+    deployment.verifiers[0].contractName = BpsConfigLib.BPS_VERIFIER_CONTRACT;
+    deployment.priceAdapters = new Types.PriceAdapterDeployment[](1);
+    deployment.priceAdapters[0].addr = address(new MockPriceAdapter(TOKEN, 400_000));
+    deployment.priceAdapters[0].args.token = TOKEN;
+  }
 
   /// @dev The committee is declared on the SOURCE chain, not in the lane file, so the
   ///      dest-side check takes the pair.
@@ -329,6 +567,7 @@ contract LaneParityCheckTest is CommitteeVerifierSetup {
   function _srcChain() internal pure returns (Types.ChainConfig memory chainConfig) {
     chainConfig.aliasName = SOURCE_ALIAS;
     chainConfig.chainSelector = SOURCE_SELECTOR;
+    chainConfig.router = ROUTER;
   }
 
   function _dstChain() internal pure returns (Types.ChainConfig memory chainConfig) {

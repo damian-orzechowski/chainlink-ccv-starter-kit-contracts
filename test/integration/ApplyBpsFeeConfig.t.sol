@@ -30,6 +30,7 @@ contract ApplyBpsFeeConfigTest is Test {
   ApplyBpsFeeConfig internal script;
   DriftCheck internal drift;
   BpsFeeCommitteeVerifier internal bps;
+  CommitteeVerifier internal stock;
   MockPriceAdapter internal adapter;
   MockPriceAdapter internal otherAdapter;
 
@@ -52,6 +53,12 @@ contract ApplyBpsFeeConfigTest is Test {
       payloadSizeBytes: 0
     });
     bps.applyRemoteChainConfigUpdates(remote);
+    stock = new CommitteeVerifier(
+      CommitteeVerifier.DynamicConfig({feeAggregator: address(0xFEE), allowlistAdmin: address(this)}),
+      storageLocations,
+      address(0xdEaD),
+      TAG
+    );
 
     adapter = new MockPriceAdapter(TOKEN, 400_000);
     otherAdapter = new MockPriceAdapter(OTHER_TOKEN, 100);
@@ -239,6 +246,54 @@ contract ApplyBpsFeeConfigTest is Test {
     assertEq(drift.checkBpsFees(_record("CommitteeVerifier"), _lanes(_fee(true, 5, 50, 5000)), _policies(true)), 2);
   }
 
+  /// @dev A bps verifier recorded as stock: the label is one drift, and its live settings
+  ///      are still compared, so a fee policy no lane declares is reported.
+  function test_drift_bpsVerifierRecordedAsStock_comparesItsLiveSettings() public {
+    _execute(_calls(_lanes(_fee(true, 5, 50, 5000)), false));
+    Types.Deployment memory deployment = _recordAt("CommitteeVerifier", address(bps));
+
+    assertEq(
+      drift.checkBpsFees(deployment, _lanes(_fee(false, 0, 0, 0)), _policies(false)),
+      2,
+      "the label plus the undeclared live fee policy"
+    );
+  }
+
+  function test_drift_bpsVerifierRecordedAsStock_labelIsOneDrift() public {
+    BpsConfigLib.LaneBpsFee[] memory lanes = _lanes(_fee(true, 5, 50, 5000));
+    _execute(_calls(lanes, true));
+
+    assertEq(drift.checkBpsFees(_recordAt("CommitteeVerifier", address(bps)), lanes, _policies(true)), 1);
+  }
+
+  function test_drift_stockVerifierRecordedAsBps_labelIsOneDrift() public view {
+    Types.Deployment memory deployment = _recordAt("BpsFeeCommitteeVerifier", address(stock));
+    assertEq(drift.checkBpsFees(deployment, _lanes(_fee(false, 0, 0, 0)), _policies(false)), 1);
+  }
+
+  /// @dev A codeless verifier is reported by checkReachability; the verifiers after it are
+  ///      still checked.
+  function test_drift_codelessVerifierIsSkippedAndTheRestAreChecked() public view {
+    Types.Deployment memory deployment = _record("BpsFeeCommitteeVerifier");
+    Types.VerifierDeployment memory live = deployment.verifiers[0];
+    deployment.verifiers = new Types.VerifierDeployment[](2);
+    deployment.verifiers[0].versionTag = OTHER_TAG;
+    deployment.verifiers[0].addr = address(0xC0DE1E55);
+    deployment.verifiers[0].contractName = "BpsFeeCommitteeVerifier";
+    deployment.verifiers[1] = live;
+
+    // two unregistered adapters + one fee config + requireAllTokensPriced, on the live one
+    assertEq(drift.checkBpsFees(deployment, _lanes(_fee(true, 5, 50, 5000)), _policies(true)), 4);
+  }
+
+  /// @dev A name other than the stock or bps one is classified by the chain, not reported.
+  function test_drift_otherNameOnABpsVerifierIsNotDrift() public {
+    BpsConfigLib.LaneBpsFee[] memory lanes = _lanes(_fee(true, 5, 50, 5000));
+    _execute(_calls(lanes, true));
+
+    assertEq(drift.checkBpsFees(_recordAt("CustomBpsVerifier", address(bps)), lanes, _policies(true)), 0);
+  }
+
   // ===========================================================================
   //  helpers
   // ===========================================================================
@@ -285,13 +340,22 @@ contract ApplyBpsFeeConfigTest is Test {
     policies[0] = BpsConfigLib.VerifierBpsPolicy({versionTag: TAG, requireAllTokensPriced: requireAll});
   }
 
+  /// @dev The record points at the deployed verifier of the kind it names.
   function _record(
     string memory contractName
+  ) internal view returns (Types.Deployment memory) {
+    bool isBps = keccak256(bytes(contractName)) == keccak256("BpsFeeCommitteeVerifier");
+    return _recordAt(contractName, isBps ? address(bps) : address(stock));
+  }
+
+  function _recordAt(
+    string memory contractName,
+    address addr
   ) internal view returns (Types.Deployment memory deployment) {
     deployment.aliasName = ALIAS;
     deployment.verifiers = new Types.VerifierDeployment[](1);
     deployment.verifiers[0].versionTag = TAG;
-    deployment.verifiers[0].addr = address(bps);
+    deployment.verifiers[0].addr = addr;
     deployment.verifiers[0].contractName = contractName;
     deployment.priceAdapters = _adapters();
   }

@@ -9,7 +9,9 @@ import {SetFeeAggregator} from "../../script/configure/SetFeeAggregator.s.sol";
 import {DeployVerifier} from "../../script/deploy/DeployVerifier.s.sol";
 import {DriftCheck} from "../../script/governance/DriftCheck.s.sol";
 import {LaneParityCheck} from "../../script/governance/LaneParityCheck.s.sol";
+import {BpsFeeConfig} from "../../src/bps/BpsFeeConfig.sol";
 import {BaseScript} from "../../src/lib/BaseScript.sol";
+import {BpsConfigLib} from "../../src/lib/BpsConfigLib.sol";
 import {Types} from "../../src/lib/Types.sol";
 import {MockRMN} from "../mocks/MockRMN.sol";
 import {CommitteeVerifierSetup} from "./CommitteeVerifierSetup.t.sol";
@@ -307,12 +309,24 @@ contract DeployAndConfigureTest is CommitteeVerifierSetup {
     assertEq(driftCheck.checkAll(deployment, _chainConfig(), _rolesBothVerifiers(), lanes), 0, "DriftCheck clean");
 
     LaneParityCheck parity = new LaneParityCheck();
+    // A lane file names two different chains (ConfigLib rejects one chain on both ends),
+    // so the source leg reads only the outbound state.
+    lane.dest.aliasName = "local_dest";
+    Types.ChainConfig memory sourceChain = _chainConfig();
+    sourceChain.router = lane.remote.router;
     Types.ChainConfig memory destChain = _chainConfig();
     destChain.chainSelector = DEST_SELECTOR;
+    assertEq(parity.checkConfigParity(lane, sourceChain, destChain, deployment, deployment), 0, "config parity clean");
     assertEq(
-      parity.checkConfigParity(lane, _chainConfig(), destChain, deployment, deployment), 0, "config parity clean"
+      parity.checkSourceSide(
+        lane,
+        deployment,
+        BpsFeeConfig({enabled: false, feeBps: 0, minFeeUSDCents: 0, capUSDCents: 0}),
+        new BpsConfigLib.VerifierBpsPolicy[](0)
+      ),
+      0,
+      "source side clean"
     );
-    assertEq(parity.checkSourceSide(lane, deployment), 0, "source side clean");
     assertEq(parity.checkDestSide(_entryOf(lane), lane.versionTag, deployment), 0, "dest side clean");
   }
 

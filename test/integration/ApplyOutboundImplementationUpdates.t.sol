@@ -193,6 +193,75 @@ contract ApplyOutboundImplementationUpdatesTest is CommitteeVerifierSetup {
     script.argsFor(_oneLane(_outboundLane(SRC_ALIAS, 0, VERSION_TAG)), SRC_ALIAS, _deployment());
   }
 
+  // ---- argsFor: the recorded verifier is checked on-chain before it is staged ----
+
+  function _deploymentRecording(
+    address verifierAddr
+  ) internal view returns (Types.Deployment memory deployment) {
+    deployment = _deployment();
+    deployment.verifiers = _verifiersOf(verifierAddr);
+  }
+
+  function _recordedVerifierError(
+    address verifierAddr,
+    string memory reason
+  ) internal pure returns (bytes memory) {
+    return bytes(
+      string.concat(
+        "ConfigLib: verifier ", vm.toString(verifierAddr), " recorded for 0x00010001 on ", SRC_ALIAS, reason
+      )
+    );
+  }
+
+  function test_argsFor_revertsWhenRecordedVerifierHasNoCode() public {
+    address codeless = address(0xC0DE1E55);
+    Types.LaneConfig[] memory lanes = _oneLane(_outboundLane(SRC_ALIAS, DEST_FUJI, VERSION_TAG));
+    Types.Deployment memory deployment = _deploymentRecording(codeless);
+    bytes memory err = _recordedVerifierError(codeless, " has no code - deploy never landed, or wrong --rpc-url?");
+
+    vm.expectRevert(err);
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    script.argsFor(lanes, SRC_ALIAS, deployment);
+  }
+
+  function test_argsFor_revertsWhenRecordedAddressIsNotAVerifier() public {
+    Types.LaneConfig[] memory lanes = _oneLane(_outboundLane(SRC_ALIAS, DEST_FUJI, VERSION_TAG));
+    Types.Deployment memory deployment = _deploymentRecording(address(factory));
+    bytes memory err = _recordedVerifierError(address(factory), " does not answer versionTag() - not a verifier");
+
+    vm.expectRevert(err);
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    script.argsFor(lanes, SRC_ALIAS, deployment);
+  }
+
+  function test_argsFor_revertsWhenRecordedVerifierReportsAnotherTag() public {
+    _deploySecondVerifier();
+    Types.LaneConfig[] memory lanes = _oneLane(_outboundLane(SRC_ALIAS, DEST_FUJI, VERSION_TAG));
+    Types.Deployment memory deployment = _deploymentRecording(address(verifierV2));
+    bytes memory err = _recordedVerifierError(address(verifierV2), " reports versionTag 0x00010002");
+
+    vm.expectRevert(err);
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    script.argsFor(lanes, SRC_ALIAS, deployment);
+  }
+
+  /// @dev A mislabeled record the resolver already routes to still fails, rather than reading as current.
+  function test_argsFor_revertsOnMislabeledVerifierAlreadyRouted() public {
+    _deploySecondVerifier();
+    assertTrue(_applyOutbound(_singleArg(DEST_FUJI, address(verifierV2))), "setup: apply failed");
+    Types.LaneConfig[] memory lanes = _oneLane(_outboundLane(SRC_ALIAS, DEST_FUJI, VERSION_TAG));
+    Types.Deployment memory deployment = _deploymentRecording(address(verifierV2));
+    bytes memory err = _recordedVerifierError(address(verifierV2), " reports versionTag 0x00010002");
+
+    vm.expectRevert(err);
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    script.argsFor(lanes, SRC_ALIAS, deployment);
+  }
+
   /// @dev The point of batching: two matched lanes become ONE call that applies both.
   function test_batchedCall_appliesEveryMatchedLaneInOneCall() public {
     Types.LaneConfig[] memory lanes = new Types.LaneConfig[](2);

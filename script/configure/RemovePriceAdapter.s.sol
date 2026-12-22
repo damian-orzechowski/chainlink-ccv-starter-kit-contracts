@@ -44,10 +44,9 @@ contract RemovePriceAdapter is BaseScript {
     Types.Deployment memory deployment = ConfigLib.readDeployment(chainAlias);
     requireUndeclared(ConfigLib.readOperator(chainAlias), chainAlias, token);
     for (uint256 i = 0; i < deployment.verifiers.length; ++i) {
-      if (!BpsConfigLib.isBpsVerifier(deployment.verifiers[i])) continue;
       _assertReachable(
         deployment.verifiers[i].addr,
-        string.concat("bps verifier ", ConfigLib.tagToString(deployment.verifiers[i].versionTag))
+        string.concat("verifier ", ConfigLib.tagToString(deployment.verifiers[i].versionTag))
       );
     }
 

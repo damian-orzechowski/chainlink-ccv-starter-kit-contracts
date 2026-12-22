@@ -92,6 +92,7 @@ One file per direction: a second file with the same source and dest (even under 
   //    `router` is OPTIONAL: absent inherits the SOURCE chain's synced router
   //    (chains/<alias>.json, maintained by script/config/sync-ccip-config.sh).
   //    An explicit 0x0 pauses the lane: see "Pausing a lane" below.
+  //    Any other explicit value must be that router (make validate-config and make parity-config check it).
   "remoteChainConfig": {
     // "router":          "0x...",   // optional; omit to inherit the source chain's router
     "feeUSDCents":        0,

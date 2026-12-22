@@ -35,9 +35,9 @@ sets checked (those live on the destination).
 
 Wraps `LaneParityCheck.s.sol` and runs its three legs, aggregating worst-of:
 
-1. `runConfig` — config vs config, no RPC: selector agreement, `versionTag` recorded on
+1. `runConfig` — config vs config, no RPC: selector agreement, lane router vs the source chain's, `versionTag` recorded on
    both chains, recorded resolver salts and addresses identical.
-2. `runSource` — on the source chain: outbound implementation and remote chain config,
+2. `runSource` — on the source chain: outbound implementation, remote chain config, allowlist and bps settings,
    keyed by the destination selector.
 3. `runDest` — on the destination chain: inbound implementation for the *source's*
    `versionTag`, the destination verifier's own immutable tag, and the signer set keyed

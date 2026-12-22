@@ -44,9 +44,8 @@ contract ApplyBpsFeeConfig is BaseScript {
     _initOutput(chainAlias);
 
     Types.Deployment memory deployment = ConfigLib.readDeployment(chainAlias);
+    address verifier = ConfigLib.liveVerifierByTag(deployment, versionTag);
     BpsConfigLib.requireBpsVerifier(deployment, versionTag);
-    address verifier = ConfigLib.verifierByTag(deployment, versionTag);
-    _assertReachable(verifier, "verifier");
     if (outputMode == OutputMode.SAFE) requireExecutorIsCurrentOwner(verifier, outputSafeAddress);
 
     // The entry must exist (intent precedes the push), and supplies the strict-pricing flag.

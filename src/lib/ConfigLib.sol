@@ -5,6 +5,7 @@ pragma solidity 0.8.26;
 // forge-lint: disable-start(unused-return)
 
 import {Types} from "./Types.sol";
+import {BaseVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/components/BaseVerifier.sol";
 import {FinalityCodec} from "@chainlink/contracts-ccip/contracts/libraries/FinalityCodec.sol";
 import {Vm, VmSafe} from "forge-std/Vm.sol";
 
@@ -482,6 +483,26 @@ library ConfigLib {
     lane.allowlist.allowedSenders = vm.parseJsonAddressArray(json, ".allowlist.allowedSenders");
   }
 
+  /// @notice Why `lane`'s router is not its source chain's router, or "" when it is. An
+  ///         explicit zero (a paused lane) is never an error.
+  function laneRouterError(
+    Types.LaneConfig memory lane,
+    Types.ChainConfig memory sourceChain
+  ) internal pure returns (string memory) {
+    if (lane.remote.router == address(0) || lane.remote.router == sourceChain.router) return "";
+    return string.concat(
+      "lane ",
+      lane.name,
+      " router ",
+      vm.toString(lane.remote.router),
+      " is not the router in ",
+      chainPath(lane.source.aliasName),
+      " (",
+      vm.toString(sourceChain.router),
+      ") - delete remoteChainConfig.router to inherit it, or set it to 0x0 to pause the lane"
+    );
+  }
+
   // --------------------------------------------------------------------------
   //  operator (per chain)
   // --------------------------------------------------------------------------
@@ -956,6 +977,23 @@ library ConfigLib {
         " - deploy that verifier first"
       )
     );
+  }
+
+  /// @notice The verifier recorded for `tag`, after checking on-chain that it has code and
+  ///         that its immutable `versionTag()` is `tag`. Reverts otherwise.
+  function liveVerifierByTag(
+    Types.Deployment memory deployment,
+    bytes4 tag
+  ) internal view returns (address verifier) {
+    verifier = verifierByTag(deployment, tag);
+    string memory label = string.concat(
+      "ConfigLib: verifier ", vm.toString(verifier), " recorded for ", tagToString(tag), " on ", deployment.aliasName
+    );
+    require(verifier.code.length != 0, string.concat(label, " has no code - deploy never landed, or wrong --rpc-url?"));
+    (bool ok, bytes memory ret) = verifier.staticcall(abi.encodeCall(BaseVerifier.versionTag, ()));
+    require(ok && ret.length == 32, string.concat(label, " does not answer versionTag() - not a verifier"));
+    bytes4 onChain = abi.decode(ret, (bytes4));
+    require(onChain == tag, string.concat(label, " reports versionTag ", tagToString(onChain)));
   }
 
   function hasVerifierTag(

@@ -448,24 +448,31 @@ contract DeployPriceAdapterTest is Test {
     assertEq(drift.checkPriceAdapters(d), 1);
   }
 
-  /// @dev No code is the wrong RPC, not drift: revert without the marker.
-  function test_checkPriceAdapters_codelessAdapterReverts() public {
+  /// @dev A codeless adapter is one drift, and the adapters after it are still checked.
+  function test_checkPriceAdapters_codelessAdapterIsOneDriftAndTheRestAreChecked() public {
     Types.Deployment memory d = _deployedBoth();
     d.priceAdapters[0].addr = address(0xC0DE1E55);
-    vm.expectRevert(
-      bytes(
-        string.concat(
-          "DriftCheck: no code at recorded price adapter ",
-          vm.toString(address(0xC0DE1E55)),
-          " for token ",
-          vm.toString(d.priceAdapters[0].args.token),
-          " (wrong --rpc-url?)"
-        )
-      )
-    );
-    // the expected revert is the assertion; the call returns no value
-    // forge-lint: disable-next-line(unused-return)
-    drift.checkPriceAdapters(d);
+    d.priceAdapters[1].args.usdMaxStaleness += 1;
+    assertEq(drift.checkPriceAdapters(d), 2, "the codeless adapter plus the edited field after it");
+  }
+
+  /// @dev Answers RATE_FEED but not the other L2 getters: unknown, not a revert.
+  function test_checkPriceAdapters_partialInterfaceIsOneDrift() public {
+    Types.Deployment memory d = _deployedBoth();
+    d.priceAdapters[0].addr = address(new PartialL2Adapter());
+    assertEq(drift.checkPriceAdapters(d), 1);
+  }
+
+  function test_describe_partialL2InterfaceIsUnknown() public {
+    (bool known, Types.PriceAdapterConfig memory c) = lib.describe(address(new PartialL2Adapter()));
+    assertFalse(known);
+    assertEq(c.contractName, "", "nothing described");
+  }
+
+  function test_describe_emptyReturningFallbackIsUnknown() public {
+    (bool known, Types.PriceAdapterConfig memory c) = lib.describe(address(new EmptyFallback()));
+    assertFalse(known);
+    assertEq(c.contractName, "", "nothing described");
   }
 
   // ===========================================================================
@@ -667,4 +674,14 @@ contract Harness is DeployPriceAdapter {
     _recordAdapter(deployment, entry, allowReplace);
     return deployment;
   }
+}
+
+/// @dev Answers RATE_FEED like a WstETHUSDL2PriceAdapter and nothing else.
+contract PartialL2Adapter {
+  address public constant RATE_FEED = address(0xFEED);
+}
+
+/// @dev Succeeds on every call with no return data.
+contract EmptyFallback {
+  fallback() external {}
 }

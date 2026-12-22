@@ -108,19 +108,20 @@ contract ApplyInboundImplementationUpdates is BaseScript {
   }
 
   /// @dev Resolves each tag against the deployment record (reverting if that tag
-  ///      was never deployed here) and drops the tags already current on-chain.
+  ///      was never deployed here, or its recorded verifier fails the on-chain check)
+  ///      and drops the tags already current on-chain.
   function _buildInboundArgs(
     Types.Deployment memory deployment,
     bytes4[] memory tags
   ) private view returns (VersionedVerifierResolver.InboundImplementationArgs[] memory args, uint256 staged) {
     uint256 count = 0;
     for (uint256 i = 0; i < tags.length; ++i) {
-      if (!isCurrent(deployment.resolver, tags[i], ConfigLib.verifierByTag(deployment, tags[i]))) count++;
+      if (!isCurrent(deployment.resolver, tags[i], ConfigLib.liveVerifierByTag(deployment, tags[i]))) count++;
     }
 
     args = new VersionedVerifierResolver.InboundImplementationArgs[](count);
     for (uint256 i = 0; i < tags.length; ++i) {
-      address verifier = ConfigLib.verifierByTag(deployment, tags[i]);
+      address verifier = ConfigLib.liveVerifierByTag(deployment, tags[i]);
       if (isCurrent(deployment.resolver, tags[i], verifier)) {
         console2.log("  version UNCHANGED:", ConfigLib.tagToString(tags[i]));
         continue;

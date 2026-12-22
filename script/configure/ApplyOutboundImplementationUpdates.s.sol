@@ -102,7 +102,7 @@ contract ApplyOutboundImplementationUpdates is BaseScript {
       ++matched;
       require(lane.dest.chainSelector != 0, "ApplyOutboundImplementationUpdates: destChainSelector cannot be zero");
 
-      address verifier = ConfigLib.verifierByTag(deployment, lane.versionTag);
+      address verifier = ConfigLib.liveVerifierByTag(deployment, lane.versionTag);
       if (isCurrent(deployment.resolver, lane.dest.chainSelector, verifier)) {
         console2.log("  lane UNCHANGED:", lane.name);
         continue;
