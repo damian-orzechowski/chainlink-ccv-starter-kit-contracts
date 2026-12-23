@@ -12,6 +12,10 @@ pragma solidity ^0.8.26;
 ///         so the verifier can sum results across different tokens. Each adapter
 ///         is responsible for its own decimals normalization, staleness checks
 ///         and rounding (round down for a fee quote).
+///         With `requireAllTokensPriced == false` the verifier calls
+///         {getValueInUSDCents} with `ADAPTER_GAS_LIMIT` gas and values the
+///         token at zero if the call reverts, runs out of gas or returns fewer
+///         than 32 bytes.
 interface IPriceAdapter {
   /// @notice The token this adapter prices.
   function token() external view returns (address);

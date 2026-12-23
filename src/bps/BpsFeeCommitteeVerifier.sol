@@ -35,6 +35,14 @@ import {BpsFeeConfig} from "./BpsFeeConfig.sol";
 ///         inbound per version tag) using a distinct `versionTag` and a
 ///         non-overlapping signer set (scoping doc Section 3).
 contract BpsFeeCommitteeVerifier is CommitteeVerifier {
+  /// @notice Gas forwarded to a price adapter when {getFee} runs with
+  ///         `requireAllTokensPriced == false`.
+  uint256 public constant ADAPTER_GAS_LIMIT = 200_000;
+
+  /// @notice Upper bound of the transfer value {getFee} sums to;
+  ///         `MAX_VALUE_USD_CENTS * 10_000` fits in a uint256.
+  uint256 public constant MAX_VALUE_USD_CENTS = type(uint256).max / 10_000;
+
   /// @notice Per-destination-chain bps fee policy.
   mapping(uint64 destChainSelector => BpsFeeConfig config) internal s_feeConfig;
 
@@ -134,15 +142,13 @@ contract BpsFeeCommitteeVerifier is CommitteeVerifier {
         continue; // fail-open: contributes zero value
       }
       // Broken price feeds revert or get skipped depending on the configuration
+      uint256 tokenValueUSDCents;
       if (requireAllPriced) {
-        valueUSDCents += adapter.getValueInUSDCents(message.tokenAmounts[i].amount);
+        tokenValueUSDCents = adapter.getValueInUSDCents(message.tokenAmounts[i].amount);
       } else {
-        try adapter.getValueInUSDCents(message.tokenAmounts[i].amount) returns (uint256 v) {
-          valueUSDCents += v;
-        } catch {
-          // token contributes zero value
-        }
+        tokenValueUSDCents = _tryGetValueInUSDCents(adapter, message.tokenAmounts[i].amount);
       }
+      valueUSDCents = _addCapped(valueUSDCents, tokenValueUSDCents);
     }
 
     uint256 fee = (valueUSDCents * uint256(cfg.feeBps)) / 10_000; // feeBps 5 -> 0.05%
@@ -152,6 +158,32 @@ contract BpsFeeCommitteeVerifier is CommitteeVerifier {
     // casting to 'uint16' is safe because `fee` is clamped to the uint16 `capUSDCents` above
     // forge-lint: disable-next-line(unsafe-typecast)
     return (uint16(fee), baseCfg.gasForVerification, baseCfg.payloadSizeBytes);
+  }
+
+  /// @notice USD-cent value of `amount` from `adapter`, called with
+  ///         {ADAPTER_GAS_LIMIT} gas; 0 if the call reverts, runs out of gas or
+  ///         returns fewer than 32 bytes.
+  /// @dev    Copies at most the first 32 bytes of the return data.
+  function _tryGetValueInUSDCents(
+    IPriceAdapter adapter,
+    uint256 amount
+  ) internal view returns (uint256 valueUSDCents) {
+    bytes4 selector = IPriceAdapter.getValueInUSDCents.selector;
+    assembly ("memory-safe") {
+      mstore(0x00, selector)
+      mstore(0x04, amount)
+      let success := staticcall(ADAPTER_GAS_LIMIT, adapter, 0x00, 0x24, 0x00, 0x20)
+      if and(success, gt(returndatasize(), 0x1f)) { valueUSDCents := mload(0x00) }
+    }
+  }
+
+  /// @notice `a + b`, capped at {MAX_VALUE_USD_CENTS}. `a` must not exceed it.
+  function _addCapped(
+    uint256 a,
+    uint256 b
+  ) internal pure returns (uint256) {
+    if (b >= MAX_VALUE_USD_CENTS - a) return MAX_VALUE_USD_CENTS;
+    return a + b;
   }
 
   // ---------------------------------------------------------------------------
