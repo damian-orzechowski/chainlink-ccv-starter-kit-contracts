@@ -169,13 +169,15 @@ verify_one() {
 
     echo "  $label $addr"
     if [ "$DRY_RUN" = "1" ]; then
-        printf '    forge verify-contract %s %s --chain %s --verifier %s' \
+        printf '    FOUNDRY_PROFILE=default forge verify-contract %s %s --chain %s --verifier %s' \
             "$addr" "$contract" "$CHAIN_ID" "$VERIFY_PROVIDER"
         printf ' %q' "${args[@]+"${args[@]}"}"
         printf ' --watch\n'
         return 0
     fi
-    forge verify-contract "$addr" "$contract" --chain "$CHAIN_ID" \
+    # The deploy recipes pin FOUNDRY_PROFILE=default, so verification compiles with the
+    # same settings whatever profile the caller exported.
+    FOUNDRY_PROFILE=default forge verify-contract "$addr" "$contract" --chain "$CHAIN_ID" \
         --verifier "$VERIFY_PROVIDER" "${args[@]+"${args[@]}"}" --watch || return 1
 }
 

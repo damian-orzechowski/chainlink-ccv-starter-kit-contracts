@@ -19,6 +19,9 @@ interface IERC20Decimals {
 ///         down or in its post-recovery grace period.
 /// @dev    Each feed has its own heartbeat, so staleness is configured per feed.
 ///         Assumes wstETH has 18 decimals; ETH is 18 decimals. Rounds down.
+/// @dev    Assumes 1 stETH = 1 ETH. On many L2s the "wstETH/ETH" rate feed reports Lido's
+///         wstETH-to-stETH exchange rate, so the price composed here is wstETH/stETH ×
+///         ETH/USD. If stETH depegs from ETH, this overstates wstETH by the depeg.
 /// @dev    The sequencer check is optional, for chains with no Chainlink sequencer
 ///         uptime feed (e.g. chains that have no sequencer). Disabling it must be
 ///         explicit: `sequencerUptimeFeed == address(0)` AND `gracePeriod == 0`.
