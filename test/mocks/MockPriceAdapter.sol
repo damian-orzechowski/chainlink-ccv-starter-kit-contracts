@@ -2,12 +2,20 @@
 pragma solidity ^0.8.26;
 
 import {IPriceAdapter} from "../../src/price-adapters/IPriceAdapter.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts@5.3.0/token/ERC20/extensions/IERC20Metadata.sol";
+import {Vm} from "forge-std/Vm.sol";
 
 /// @notice Deterministic linear price adapter for unit tests.
 /// @dev    value = amount * usdCentsPerToken / 1e18, so `usdCentsPerToken` is the
 ///         USD-cent value of ONE whole (1e18) token. Set `shouldRevert` to
 ///         exercise adapter-failure handling.
+/// @dev    BpsFeeCommitteeVerifier registers an adapter only when the token's
+///         `decimals()` equals `tokenDecimals()` (18 here). Tests often price a bare
+///         `makeAddr` token, so the constructor mocks `decimals() == 18` on a token with
+///         no code. A token with code must report 18 decimals itself.
 contract MockPriceAdapter is IPriceAdapter {
+  Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+
   address internal immutable TOKEN;
   uint256 public usdCentsPerToken;
   bool public shouldRevert;
@@ -22,6 +30,9 @@ contract MockPriceAdapter is IPriceAdapter {
   ) {
     TOKEN = token_;
     usdCentsPerToken = usdCentsPerToken_;
+    if (token_.code.length == 0) {
+      vm.mockCall(token_, abi.encodeCall(IERC20Metadata.decimals, ()), abi.encode(uint8(18)));
+    }
   }
 
   function setUsdCentsPerToken(

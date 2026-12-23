@@ -20,6 +20,32 @@ contract BalanceReportTest is FeeScriptsSetup {
   //  Aggregators
   // ---------------------------------------------------------------------------
 
+  function test_aggregatorDrift_matchIsNotDrift() public view {
+    assertEq(script.aggregatorDrift("resolver ", RESOLVER_AGG, RESOLVER_AGG), "");
+    assertEq(script.aggregatorDrift("", address(0), address(0)), "", "zero on both sides is a WARN, not drift");
+  }
+
+  function test_aggregatorDrift_differentFromConfigured() public view {
+    assertEq(
+      script.aggregatorDrift("resolver ", VERIFIER_AGG, RESOLVER_AGG),
+      string.concat(
+        "DRIFT resolver feeAggregator != config/operator/chains/<alias>.json; expected: ", vm.toString(RESOLVER_AGG)
+      )
+    );
+  }
+
+  function test_aggregatorDrift_liveButNotConfigured() public view {
+    // SweepFees refuses this case, so the report must flag it too (A-07).
+    assertEq(
+      script.aggregatorDrift("", VERIFIER_AGG, address(0)),
+      string.concat(
+        "DRIFT feeAggregator ",
+        vm.toString(VERIFIER_AGG),
+        " is not declared in config/operator/chains/<alias>.json; sweep-fees refuses until it is"
+      )
+    );
+  }
+
   function test_readAggregators_reportsTheTwoDistinctDestinations() public view {
     (address vAgg, address rAgg, bool vOk, bool rOk) = script.readAggregators(address(verifier), address(resolver));
 

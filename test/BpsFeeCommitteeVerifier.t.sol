@@ -15,6 +15,10 @@ import {Client} from "@chainlink/contracts-ccip/contracts/libraries/Client.sol";
 import {FinalityCodec} from "@chainlink/contracts-ccip/contracts/libraries/FinalityCodec.sol";
 
 import {MockPriceAdapter} from "./mocks/MockPriceAdapter.sol";
+import {MockWstETH} from "./mocks/MockWstETH.sol";
+
+/// @notice A contract with no `decimals()`.
+contract NoDecimalsToken {}
 
 /// @notice Unit tests for the bps + floor + cap fee override and its config
 ///         administration. Deploys the real verifier (dummy constructor args)
@@ -304,6 +308,50 @@ contract BpsFeeCommitteeVerifierTest is Test {
     // adapterA prices tokenA; registering it under tokenB must revert.
     vm.expectRevert(abi.encodeWithSelector(BpsFeeCommitteeVerifier.AdapterTokenMismatch.selector, tokenB, tokenA));
     verifier.setPriceAdapter(tokenB, IPriceAdapter(address(adapterA)));
+  }
+
+  function test_setPriceAdapter_revertsOnDecimalsMismatch() public {
+    // The adapter's math assumes 18 decimals; a 6-decimal token would be priced 1e12x too low.
+    MockWstETH token = new MockWstETH();
+    token.setDecimals(6);
+    MockPriceAdapter adapter = new MockPriceAdapter(address(token), 100_000);
+    vm.expectRevert(
+      abi.encodeWithSelector(
+        BpsFeeCommitteeVerifier.AdapterDecimalsMismatch.selector, address(token), uint8(6), uint8(18)
+      )
+    );
+    verifier.setPriceAdapter(address(token), IPriceAdapter(address(adapter)));
+  }
+
+  function test_setPriceAdapter_acceptsMatchingDecimals() public {
+    MockWstETH token = new MockWstETH();
+    MockPriceAdapter adapter = new MockPriceAdapter(address(token), 100_000);
+    verifier.setPriceAdapter(address(token), IPriceAdapter(address(adapter)));
+    assertEq(address(verifier.getPriceAdapter(address(token))), address(adapter));
+  }
+
+  function test_setPriceAdapter_revertsOnTokenWithoutDecimals() public {
+    address token = address(new NoDecimalsToken());
+    MockPriceAdapter adapter = new MockPriceAdapter(token, 100_000);
+    vm.expectRevert();
+    verifier.setPriceAdapter(token, IPriceAdapter(address(adapter)));
+  }
+
+  function test_setPriceAdapters_revertsOnDecimalsMismatch() public {
+    MockWstETH token = new MockWstETH();
+    token.setDecimals(8);
+    address[] memory tokens = new address[](2);
+    tokens[0] = tokenA;
+    tokens[1] = address(token);
+    IPriceAdapter[] memory adapters = new IPriceAdapter[](2);
+    adapters[0] = IPriceAdapter(address(adapterA));
+    adapters[1] = IPriceAdapter(address(new MockPriceAdapter(address(token), 1)));
+    vm.expectRevert(
+      abi.encodeWithSelector(
+        BpsFeeCommitteeVerifier.AdapterDecimalsMismatch.selector, address(token), uint8(8), uint8(18)
+      )
+    );
+    verifier.setPriceAdapters(tokens, adapters);
   }
 
   function test_setPriceAdapter_revertsOnNonContractAdapter() public {

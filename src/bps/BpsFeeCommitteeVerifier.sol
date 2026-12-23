@@ -10,6 +10,7 @@ import {FinalityCodec} from "@chainlink/contracts-ccip/contracts/libraries/Final
 
 import {IPriceAdapter} from "./../price-adapters/IPriceAdapter.sol";
 import {BpsFeeConfig} from "./BpsFeeConfig.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts@5.3.0/token/ERC20/extensions/IERC20Metadata.sol";
 
 /// @title BpsFeeCommitteeVerifier
 /// @notice A thin {CommitteeVerifier} subclass that charges the CCV operator a
@@ -54,6 +55,7 @@ contract BpsFeeCommitteeVerifier is CommitteeVerifier {
   error LengthMismatch();
   error MinFeeMustBeNonZero();
   error AdapterTokenMismatch(address token, address adapterToken);
+  error AdapterDecimalsMismatch(address token, uint8 tokenDecimals, uint8 adapterDecimals);
   error UnpricedToken(address token);
 
   /// @notice Emitted when the bps fee policy for a destination chain is set.
@@ -174,6 +176,11 @@ contract BpsFeeCommitteeVerifier is CommitteeVerifier {
   }
 
   /// @notice Set the fail-open/fail-closed posture for unpriced tokens.
+  /// @dev    Fail-open (false) prices a token whose adapter is missing or reverts as zero.
+  ///         An adapter reverts on a stale feed or, on an L2, while the sequencer is down or
+  ///         in its grace period. Both are public, so a sender can time a large transfer for
+  ///         such a window and pay only minFeeUSDCents. Fail-closed (true) reverts getFee
+  ///         instead, which blocks every send carrying the token for that window.
   function setRequireAllTokensPriced(
     bool required
   ) external onlyOwner {
@@ -183,6 +190,9 @@ contract BpsFeeCommitteeVerifier is CommitteeVerifier {
 
   /// @notice Register (or clear) the price adapter for a token. Pass
   ///         `adapter == address(0)` to unregister.
+  /// @dev    Registering requires `adapter.token() == token` and `adapter.tokenDecimals()`
+  ///         equal to the token's `decimals()`; a token without `decimals()` cannot be
+  ///         registered.
   function setPriceAdapter(
     address token,
     IPriceAdapter adapter
@@ -206,10 +216,14 @@ contract BpsFeeCommitteeVerifier is CommitteeVerifier {
     IPriceAdapter adapter
   ) internal {
     if (token == address(0)) revert ZeroToken();
-    // When registering (not clearing), the adapter must price exactly this token.
+    // When registering (not clearing), the adapter must price exactly this token, with
+    // the token's own decimals.
     if (address(adapter) != address(0)) {
       address adapterToken = adapter.token();
       if (adapterToken != token) revert AdapterTokenMismatch(token, adapterToken);
+      uint8 tokenDecimals = IERC20Metadata(token).decimals();
+      uint8 adapterDecimals = adapter.tokenDecimals();
+      if (adapterDecimals != tokenDecimals) revert AdapterDecimalsMismatch(token, tokenDecimals, adapterDecimals);
     }
     s_priceAdapter[token] = adapter;
     emit PriceAdapterSet(token, address(adapter));

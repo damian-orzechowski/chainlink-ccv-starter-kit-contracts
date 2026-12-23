@@ -28,6 +28,12 @@ import {MockWstETH} from "../mocks/MockWstETH.sol";
 ///           (2) Reproducibility — getFee is a deterministic pure function of
 ///               (message, config, oracle state), so replaying an archival
 ///               eth_call at the send block reproduces the historical charge.
+/// @dev    Limits of the recipe:
+///           - It reconstructs the USD-cent quote. The OnRamp converts that quote
+///             into a fee-token charge, which this does not model.
+///           - A replay reads the state at the END of the block. A config or
+///             oracle update earlier in the same block, after the send, makes the
+///             replay differ from the charge.
 
 contract AccountingReconstructionTest is Test {
   BpsFeeCommitteeVerifier internal verifier;
@@ -149,11 +155,25 @@ contract AccountingReconstructionTest is Test {
       (BaseVerifier.RemoteChainConfigArgs memory rc,) = verifier.getRemoteChainConfig(dest);
       return rc.feeUSDCents; // data-only message -> flat fallback
     }
+    // Pricing follows requireAllTokensPriced: strict, an unpriced token or a reverting
+    // adapter means no quote (getFee reverts); permissive, either counts as zero.
+    bool strict = verifier.requireAllTokensPriced();
     uint256 value = 0;
     for (uint256 i = 0; i < m.tokenAmounts.length; ++i) {
       IPriceAdapter a = verifier.getPriceAdapter(m.tokenAmounts[i].token);
-      if (address(a) == address(0)) continue; // unpriced -> zero
-      value += a.getValueInUSDCents(m.tokenAmounts[i].amount);
+      if (address(a) == address(0)) {
+        if (strict) revert BpsFeeCommitteeVerifier.UnpricedToken(m.tokenAmounts[i].token);
+        continue; // unpriced -> zero
+      }
+      if (strict) {
+        value += a.getValueInUSDCents(m.tokenAmounts[i].amount);
+      } else {
+        try a.getValueInUSDCents(m.tokenAmounts[i].amount) returns (uint256 v) {
+          value += v;
+        } catch {
+          // a reverting adapter -> zero
+        }
+      }
     }
     uint256 fee = (value * uint256(c.feeBps)) / 10_000;
     if (fee < c.minFeeUSDCents) fee = c.minFeeUSDCents;
@@ -198,6 +218,57 @@ contract AccountingReconstructionTest is Test {
 
   function test_parity_disabledFlatFallback() public view {
     _assertParity(DEST_FLAT, _msg1(token1, 1e18));
+  }
+
+  function test_parity_revertingAdapter_permissive() public {
+    // getFee skips a reverting adapter in permissive mode; the recipe must too (A-09).
+    adapter2.setShouldRevert(true);
+    _assertParity(DEST, _msg2(token1, 1e18, token2, 3e18));
+  }
+
+  function test_parity_staleFeed_permissive() public {
+    vm.warp(block.timestamp + MAX_STALENESS + 1);
+    _assertParity(DEST, _msg2(token1, 1e18, token2, 3e18));
+  }
+
+  function test_parity_revertingAdapter_strict_bothRevert() public {
+    verifier.setRequireAllTokensPriced(true);
+    adapter2.setShouldRevert(true);
+    Client.EVM2AnyMessage memory m = _msg2(token1, 1e18, token2, 3e18);
+    vm.expectRevert(MockPriceAdapter.MockAdapterReverted.selector);
+    this.onchainExternal(DEST, m);
+    vm.expectRevert(MockPriceAdapter.MockAdapterReverted.selector);
+    this.reconstructExternal(DEST, m);
+  }
+
+  function test_parity_unpricedToken_strict_bothRevert() public {
+    verifier.setRequireAllTokensPriced(true);
+    Client.EVM2AnyMessage memory m = _msg2(token1, 1e18, tokenUnpriced, 5e18);
+    bytes memory err = abi.encodeWithSelector(BpsFeeCommitteeVerifier.UnpricedToken.selector, tokenUnpriced);
+    vm.expectRevert(err);
+    this.onchainExternal(DEST, m);
+    vm.expectRevert(err);
+    this.reconstructExternal(DEST, m);
+  }
+
+  function test_parity_strict_allPriced() public {
+    verifier.setRequireAllTokensPriced(true);
+    _assertParity(DEST, _msg2(token1, 1e18, token2, 3e18));
+  }
+
+  /// @dev External wrappers so vm.expectRevert can catch a revert from either side.
+  function onchainExternal(
+    uint64 dest,
+    Client.EVM2AnyMessage memory m
+  ) external view returns (uint16) {
+    return _onchain(dest, m);
+  }
+
+  function reconstructExternal(
+    uint64 dest,
+    Client.EVM2AnyMessage memory m
+  ) external view returns (uint16) {
+    return _reconstruct(dest, m);
   }
 
   function testFuzz_parity(

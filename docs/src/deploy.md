@@ -165,6 +165,10 @@ adapter in `config/operator/chains/<alias>.json` → `priceAdapters[]` first (se
 | `WstETHUSDPriceAdapter` | Ethereum | one wstETH/USD feed |
 | `WstETHUSDL2PriceAdapter` | L2s | wstETH/ETH × ETH/USD, refused while the sequencer is down or in its grace period (no check with `sequencerUptimeFeed` zero and `gracePeriod` 0) |
 
+`WstETHUSDL2PriceAdapter` assumes 1 stETH = 1 ETH. On many L2s the wstETH/ETH rate feed
+reports Lido's wstETH-to-stETH exchange rate, so if stETH depegs from ETH the adapter
+overstates wstETH by the depeg, and so does the fee it feeds.
+
 `DeployPriceAdapter` deploys the entry for `TOKEN` with plain `CREATE` and appends it to
 `deployments/<alias>.json` → `priceAdapters[]`. Adapters have no owner and nothing
 mutable, so the entry is the whole configuration: changing a feed or a staleness bound
@@ -228,6 +232,17 @@ Order on each chain:
 1. `make deploy-price-adapter` for each token.
 2. `make deploy-bps-verifier`, then the usual configure steps, `apply-remote-config` first.
 3. `make apply-bps-config`. Re-run it after adding an adapter or editing a `bpsFeeConfig`.
+
+`requireAllTokensPriced` picks what happens when a token cannot be priced: no adapter, a
+stale feed, or an L2 sequencer that is down or in its grace period.
+
+- `false` (fail-open): the token counts as zero, so the fee falls to `minFeeUSDCents`.
+  Those windows are public, so a sender can time a large transfer for one and pay the floor.
+- `true` (fail-closed): `getFee` reverts, so every send carrying the token is blocked until
+  the price is back.
+
+Choose per verifier which risk is acceptable. With `false`, a floor set close to the fee
+you expect on a typical transfer limits what a timed transfer saves.
 
 ### Retiring a price adapter
 
