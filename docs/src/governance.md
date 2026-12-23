@@ -53,11 +53,16 @@ resolver implementations, and per-lane remote config — plus each recorded veri
 deploy-time `rmn` against `config/chains` (see [What drift cannot see](#what-drift-cannot-see)).
 
 The resolver maps and each recorded verifier's signature configs are compared
-**closed-world**: an on-chain entry that no lane declares is drift too. For signature
+**closed-world**: an on-chain entry that config does not declare is drift too. For signature
 configs that means a committee on this chain's verifier for a source selector that no lane
 with this destination and that verifier's `versionTag` declares, typically left behind by a
 retired lane. Revoke it with `REMOVE_UNDECLARED_SIGNATURE_CONFIGS=true make
 apply-signature-configs`; see [Retiring a lane](configure.md#retiring-a-lane).
+For the resolver maps that means an inbound `versionTag` with no `verifiers[]` entry in the
+chain's operator file, or an outbound destination no lane from this chain declares. Clear them
+with `REMOVE_UNDECLARED_INBOUND_IMPLEMENTATIONS=true make apply-inbound` and
+`REMOVE_UNDECLARED_OUTBOUND_IMPLEMENTATIONS=true make apply-outbound`. `apply-inbound` refuses to
+clear a tag the deployment record still holds.
 
 Two lane files for the same direction touching this chain are reported as drift too, even
 when the chain matches both: every configure script refuses to run until one file is
@@ -71,7 +76,7 @@ than the alias, a missing deployment record — exits 2, never 1, so CI can dist
 "the check broke" from real drift. Both drift and parity verify the connected chainid
 against the chain config before reading anything.
 
-Because the chainid has already matched, a recorded verifier, resolver or factory with **no
+Because the chainid has already matched, a recorded verifier, resolver, factory or price adapter with **no
 code** on that chain is a bad record, not a bad RPC: a `--broadcast` deploy whose
 transaction never landed (forge writes the record before sending), a deploy against a fork
 with the same chainid, a copy of another chain's file, or a hand-edited entry. Drift reports
@@ -112,7 +117,7 @@ Runs three legs and aggregates the worst result:
    recorded on both chains, recorded resolver salts and addresses identical,
    nothing left unrecorded, `gasForVerification` non-zero.
 2. **`runSource`** — on the source chain: the outbound implementation for the destination
-   selector, and the remote chain config.
+   selector, that verifier's own `versionTag` against the lane's, and the remote chain config.
 3. **`runDest`** — on the destination chain: the inbound implementation for the **lane's**
    `versionTag`, that the destination verifier's own immutable tag matches, and the signer
    set keyed by the source selector.

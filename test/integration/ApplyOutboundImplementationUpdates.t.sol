@@ -193,6 +193,75 @@ contract ApplyOutboundImplementationUpdatesTest is CommitteeVerifierSetup {
     script.argsFor(_oneLane(_outboundLane(SRC_ALIAS, 0, VERSION_TAG)), SRC_ALIAS, _deployment());
   }
 
+  // ---- argsFor: the recorded verifier is checked on-chain before it is staged ----
+
+  function _deploymentRecording(
+    address verifierAddr
+  ) internal view returns (Types.Deployment memory deployment) {
+    deployment = _deployment();
+    deployment.verifiers = _verifiersOf(verifierAddr);
+  }
+
+  function _recordedVerifierError(
+    address verifierAddr,
+    string memory reason
+  ) internal pure returns (bytes memory) {
+    return bytes(
+      string.concat(
+        "ConfigLib: verifier ", vm.toString(verifierAddr), " recorded for 0x00010001 on ", SRC_ALIAS, reason
+      )
+    );
+  }
+
+  function test_argsFor_revertsWhenRecordedVerifierHasNoCode() public {
+    address codeless = address(0xC0DE1E55);
+    Types.LaneConfig[] memory lanes = _oneLane(_outboundLane(SRC_ALIAS, DEST_FUJI, VERSION_TAG));
+    Types.Deployment memory deployment = _deploymentRecording(codeless);
+    bytes memory err = _recordedVerifierError(codeless, " has no code - deploy never landed, or wrong --rpc-url?");
+
+    vm.expectRevert(err);
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    script.argsFor(lanes, SRC_ALIAS, deployment);
+  }
+
+  function test_argsFor_revertsWhenRecordedAddressIsNotAVerifier() public {
+    Types.LaneConfig[] memory lanes = _oneLane(_outboundLane(SRC_ALIAS, DEST_FUJI, VERSION_TAG));
+    Types.Deployment memory deployment = _deploymentRecording(address(factory));
+    bytes memory err = _recordedVerifierError(address(factory), " does not answer versionTag() - not a verifier");
+
+    vm.expectRevert(err);
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    script.argsFor(lanes, SRC_ALIAS, deployment);
+  }
+
+  function test_argsFor_revertsWhenRecordedVerifierReportsAnotherTag() public {
+    _deploySecondVerifier();
+    Types.LaneConfig[] memory lanes = _oneLane(_outboundLane(SRC_ALIAS, DEST_FUJI, VERSION_TAG));
+    Types.Deployment memory deployment = _deploymentRecording(address(verifierV2));
+    bytes memory err = _recordedVerifierError(address(verifierV2), " reports versionTag 0x00010002");
+
+    vm.expectRevert(err);
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    script.argsFor(lanes, SRC_ALIAS, deployment);
+  }
+
+  /// @dev A mislabeled record the resolver already routes to still fails, rather than reading as current.
+  function test_argsFor_revertsOnMislabeledVerifierAlreadyRouted() public {
+    _deploySecondVerifier();
+    assertTrue(_applyOutbound(_singleArg(DEST_FUJI, address(verifierV2))), "setup: apply failed");
+    Types.LaneConfig[] memory lanes = _oneLane(_outboundLane(SRC_ALIAS, DEST_FUJI, VERSION_TAG));
+    Types.Deployment memory deployment = _deploymentRecording(address(verifierV2));
+    bytes memory err = _recordedVerifierError(address(verifierV2), " reports versionTag 0x00010002");
+
+    vm.expectRevert(err);
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    script.argsFor(lanes, SRC_ALIAS, deployment);
+  }
+
   /// @dev The point of batching: two matched lanes become ONE call that applies both.
   function test_batchedCall_appliesEveryMatchedLaneInOneCall() public {
     Types.LaneConfig[] memory lanes = new Types.LaneConfig[](2);
@@ -214,6 +283,89 @@ contract ApplyOutboundImplementationUpdatesTest is CommitteeVerifierSetup {
   ) internal pure returns (Types.LaneConfig[] memory lanes) {
     lanes = new Types.LaneConfig[](1);
     lanes[0] = lane;
+  }
+
+  // ---------------------------------------------------------------------------
+  //  removalsFor: destinations the resolver maps that no lane from this chain declares
+  // ---------------------------------------------------------------------------
+
+  string internal constant BATCH = "apply-outbound-implementations";
+
+  function test_removalsFor_withoutTheOptIn_stagesNothing() public {
+    assertTrue(_applyOutbound(_singleArg(DEST_AMOY, address(verifier))), "setup: apply failed");
+
+    VersionedVerifierResolver.OutboundImplementationArgs[] memory removals =
+      script.removalsFor(new Types.LaneConfig[](0), SRC_ALIAS, _deployment());
+
+    assertEq(removals.length, 0, "undeclared destination only warned about");
+  }
+
+  function test_removalsFor_withTheOptIn_stagesEveryUndeclaredDestination() public {
+    assertTrue(_applyOutbound(_singleArg(DEST_FUJI, address(verifier))), "setup: apply failed");
+    assertTrue(_applyOutbound(_singleArg(DEST_AMOY, address(verifier))), "setup: apply failed");
+    Types.LaneConfig[] memory lanes = new Types.LaneConfig[](2);
+    lanes[0] = _outboundLane(SRC_ALIAS, DEST_FUJI, VERSION_TAG);
+    lanes[1] = _outboundLane("zz-scratch-other-chain", DEST_AMOY, VERSION_TAG);
+    script.setRemoveUndeclared(true);
+
+    VersionedVerifierResolver.OutboundImplementationArgs[] memory removals =
+      script.removalsFor(lanes, SRC_ALIAS, _deployment());
+
+    assertEq(removals.length, 1, "the declared destination stays");
+    assertEq(removals[0].destChainSelector, DEST_AMOY, "a lane from another chain does not declare it here");
+    assertEq(removals[0].verifier, address(0), "a removal maps the destination to zero");
+  }
+
+  function test_removalsFor_declaredDestinationMappedElsewhere_isNotARemoval() public {
+    assertTrue(_applyOutbound(_singleArg(DEST_FUJI, address(0xBAD))), "setup: apply failed");
+    script.setRemoveUndeclared(true);
+
+    VersionedVerifierResolver.OutboundImplementationArgs[] memory removals =
+      script.removalsFor(_oneLane(_outboundLane(SRC_ALIAS, DEST_FUJI, VERSION_TAG)), SRC_ALIAS, _deployment());
+
+    assertEq(removals.length, 0, "argsFor re-points it");
+  }
+
+  // ---------------------------------------------------------------------------
+  //  run: upserts and removals go out as one call
+  // ---------------------------------------------------------------------------
+
+  function test_run_withTheOptIn_upsertsAndRemovesInOneCall() public {
+    string memory outputAlias = "test/outbound-upsert-and-remove";
+    assertTrue(_applyOutbound(_singleArg(DEST_AMOY, address(verifier))), "setup: apply failed");
+    ApplyOutboundImplementationUpdatesHarness harness = new ApplyOutboundImplementationUpdatesHarness();
+    harness.setRemoveUndeclared(true);
+
+    harness.runSafe(outputAlias, SRC_ALIAS, _deployment(), _oneLane(_outboundLane(SRC_ALIAS, DEST_FUJI, VERSION_TAG)));
+
+    assertEq(_execBatch(_batchPath(outputAlias, BATCH)), 1, "one call carries both");
+    assertEq(_outboundImplementation(DEST_FUJI), address(verifier), "declared destination mapped");
+    assertEq(_outboundImplementation(DEST_AMOY), address(0), "undeclared destination cleared");
+    assertEq(resolver.getAllOutboundImplementations().length, 1, "and no longer listed");
+  }
+
+  function test_run_withTheOptIn_clearsADestinationWhenNoLaneRemains() public {
+    string memory outputAlias = "test/outbound-remove-last-destination";
+    assertTrue(_applyOutbound(_singleArg(DEST_AMOY, address(verifier))), "setup: apply failed");
+    ApplyOutboundImplementationUpdatesHarness harness = new ApplyOutboundImplementationUpdatesHarness();
+    harness.setRemoveUndeclared(true);
+
+    harness.runSafe(outputAlias, SRC_ALIAS, _deployment(), new Types.LaneConfig[](0));
+
+    assertEq(_execBatch(_batchPath(outputAlias, BATCH)), 1, "the removal is staged with no lane matched");
+    assertEq(resolver.getAllOutboundImplementations().length, 0, "outbound map empty");
+  }
+
+  function test_run_withoutTheOptIn_leavesTheUndeclaredDestinationMapped() public {
+    string memory outputAlias = "test/outbound-undeclared-left";
+    string memory path = _plantStaleBatch(outputAlias, BATCH);
+    assertTrue(_applyOutbound(_singleArg(DEST_AMOY, address(verifier))), "setup: apply failed");
+
+    new ApplyOutboundImplementationUpdatesHarness()
+      .runSafe(outputAlias, SRC_ALIAS, _deployment(), new Types.LaneConfig[](0));
+
+    assertFalse(vm.exists(path), "nothing staged");
+    assertEq(_outboundImplementation(DEST_AMOY), address(verifier), "still mapped");
   }
 
   // ---------------------------------------------------------------------------

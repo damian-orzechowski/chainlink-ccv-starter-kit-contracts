@@ -60,12 +60,17 @@ without moving the resolver. The ordering is load-bearing:
    Edit the existing file in place: a copy under a new name is a second file for the same
    direction, which validation and the configure scripts reject.
 5. Switch the **outbound** implementation on the source (`ApplyOutboundImplementationUpdates`) — cutover last.
-6. Retire the old inbound mapping **only after in-flight messages drain** (stage `{tag, address(0)}`, delete the deployment record entry).
-   Before deleting the record entry, revoke the old verifier's committees on each destination
-   (`REMOVE_UNDECLARED_SIGNATURE_CONFIGS=true make apply-signature-configs CHAIN=… TAG=<old>`).
-   Until then `make drift` reports them as `signature config for a source selector no lane
-   declares`, which is expected during the drain. Once the record entry is deleted, drift no
-   longer looks at that verifier.
+6. Retire the old verifier **only after in-flight messages drain**, in this order:
+   1. Revoke its committees on each destination
+      (`REMOVE_UNDECLARED_SIGNATURE_CONFIGS=true make apply-signature-configs CHAIN=… TAG=<old>`).
+      Until then `make drift` reports them as `signature config for a source selector no lane
+      declares`, which is expected during the drain.
+   2. Sweep its fees (`make sweep-fees`).
+   3. Delete its `verifiers[]` entry from the chain's operator file together with its deployment
+      record entry. The two steps above need the record entry, and drift no longer looks at the
+      verifier once it is gone.
+   4. Run `REMOVE_UNDECLARED_INBOUND_IMPLEMENTATIONS=true make apply-inbound CHAIN=…` (it stages
+      `{tag, address(0)}`, and refuses while the record still holds the tag).
 
 The old tag's inbound mapping must outlive the outbound switch. Messages already signed
 with the old tag are still arriving, and they resolve through that mapping. Nothing

@@ -7,25 +7,18 @@ import {Types} from "../../src/lib/Types.sol";
 import {CommitteeVerifierSetup} from "./CommitteeVerifierSetup.t.sol";
 import {VersionedVerifierResolver} from "@chainlink/contracts-ccip/contracts/ccvs/VersionedVerifierResolver.sol";
 
-/// @dev Exposes the internal lane-derived tag set for direct testing.
 contract ApplyInboundImplementationUpdatesHarness is ApplyInboundImplementationUpdates {
-  function dedupedDestTags(
-    Types.LaneConfig[] memory lanes,
-    string memory chainAlias
-  ) external pure returns (bytes4[] memory) {
-    return _dedupedDestTags(lanes, chainAlias);
-  }
-
   /// @dev Drives run()'s body in SAFE mode with in-memory config: the env and `config/`
   ///      are process-global, so going through them would make the test order-sensitive.
   function runSafe(
     string calldata outputAlias,
     string calldata chainAlias,
     Types.Deployment memory deployment,
+    Types.OperatorConfig memory operator,
     Types.LaneConfig[] memory lanes
   ) external {
     _initOutput(OutputMode.SAFE, outputAlias, address(0x5AFE));
-    _run(chainAlias, deployment, lanes);
+    _run(chainAlias, deployment, operator, lanes);
   }
 }
 
@@ -87,69 +80,343 @@ contract ApplyInboundImplementationUpdatesTest is CommitteeVerifierSetup {
   }
 
   // ---------------------------------------------------------------------------
-  //  _dedupedDestTags: the tag set derived from lanes whose DEST is this chain
+  //  fixtures: the operator file's verifiers[] entries are the declared tag set
   // ---------------------------------------------------------------------------
+
+  string internal constant DEST_ALIAS = "zz-scratch-dest-chain";
+  string internal constant BATCH = "apply-inbound-implementations";
 
   function _lane(
     string memory sourceAlias,
     string memory destAlias,
     bytes4 versionTag
   ) private pure returns (Types.LaneConfig memory lane) {
+    lane.name = "test-lane";
     lane.source.aliasName = sourceAlias;
     lane.dest.aliasName = destAlias;
     lane.versionTag = versionTag;
   }
 
-  /// @dev In-memory lanes: the selection logic is tag-agnostic, so this needs no
-  ///      catalog entries beyond what the tags themselves assert.
-  function test_dedupedDestTags_filtersByDestAndDeduplicates() public view {
-    Types.LaneConfig[] memory lanes = new Types.LaneConfig[](4);
-    lanes[0] = _lane("a", "x", 0x00010001);
-    lanes[1] = _lane("b", "x", 0x00010001); // duplicate tag, same dest
-    lanes[2] = _lane("c", "x", 0x00010002); // second tag, same dest
-    lanes[3] = _lane("x", "d", 0x00010001); // x is SOURCE here: excluded
-
-    bytes4[] memory tags = script.dedupedDestTags(lanes, "x");
-    assertEq(tags.length, 2, "two unique tags serve lanes into x");
-    assertEq(tags[0], bytes4(0x00010001), "first tag in lane order");
-    assertEq(tags[1], bytes4(0x00010002), "second tag deduplicated in");
-
-    bytes4[] memory destOnly = script.dedupedDestTags(lanes, "d");
-    assertEq(destOnly.length, 1, "only the x->d lane targets d");
-    assertEq(destOnly[0], bytes4(0x00010001));
+  function _oneDestLane() internal pure returns (Types.LaneConfig[] memory lanes) {
+    lanes = new Types.LaneConfig[](1);
+    lanes[0] = _lane("zz-scratch-src-chain", DEST_ALIAS, VERSION);
   }
 
-  function test_dedupedDestTags_emptyWhenNoLaneTargetsChain() public view {
-    Types.LaneConfig[] memory lanes = new Types.LaneConfig[](1);
-    lanes[0] = _lane("a", "b", 0x00010001);
+  function _noLanes() internal pure returns (Types.LaneConfig[] memory) {
+    return new Types.LaneConfig[](0);
+  }
 
-    assertEq(script.dedupedDestTags(lanes, "elsewhere").length, 0, "no lane has this chain as destination");
+  /// @dev Declares VERSION only.
+  function _operator() internal view returns (Types.OperatorConfig memory operator) {
+    operator.aliasName = DEST_ALIAS;
+    operator.verifiers = _singleVerifierConfig(_fixtureVerifierConfig(VERSION));
+  }
+
+  /// @dev Declares VERSION and VERSION_TAG_V2, in that order.
+  function _operatorBoth() internal view returns (Types.OperatorConfig memory operator) {
+    operator.aliasName = DEST_ALIAS;
+    operator.verifiers = new Types.VerifierConfig[](2);
+    operator.verifiers[0] = _fixtureVerifierConfig(VERSION);
+    operator.verifiers[1] = _fixtureVerifierConfig(VERSION_TAG_V2);
+  }
+
+  /// @dev Records VERSION and VERSION_TAG_V2; deploys the second verifier.
+  function _deploymentBoth() internal returns (Types.Deployment memory deployment) {
+    _deploySecondVerifier();
+    deployment = _fixtureDeployment(DEST_ALIAS);
+    deployment.verifiers = new Types.VerifierDeployment[](2);
+    deployment.verifiers[0] = _verifierRecord(VERSION, address(verifier));
+    deployment.verifiers[1] = _verifierRecord(VERSION_TAG_V2, address(verifierV2));
+  }
+
+  // ---------------------------------------------------------------------------
+  //  argsFor: one upsert per declared tag the resolver does not map yet
+  // ---------------------------------------------------------------------------
+
+  function test_argsFor_stagesADeclaredTagNotMappedYet() public view {
+    (VersionedVerifierResolver.InboundImplementationArgs[] memory args, uint256 declared) =
+      script.argsFor(_fixtureDeployment(DEST_ALIAS), _operator());
+
+    assertEq(declared, 1, "one tag declared");
+    assertEq(args.length, 1, "and staged");
+    assertEq(args[0].version, VERSION);
+    assertEq(args[0].verifier, address(verifier), "mapped to its recorded verifier");
+  }
+
+  function test_argsFor_skipsTagAlreadyCurrentButStillCountsIt() public {
+    assertTrue(_applyInbound(VERSION, address(verifier)), "setup: apply failed");
+
+    (VersionedVerifierResolver.InboundImplementationArgs[] memory args, uint256 declared) =
+      script.argsFor(_fixtureDeployment(DEST_ALIAS), _operator());
+
+    assertEq(declared, 1, "the tag still counts as declared");
+    assertEq(args.length, 0, "but nothing to stage");
+  }
+
+  function test_argsFor_stagesOnlyTheTagThatChanged() public {
+    Types.Deployment memory deployment = _deploymentBoth();
+    assertTrue(_applyInbound(VERSION, address(verifier)), "setup: apply failed");
+
+    (VersionedVerifierResolver.InboundImplementationArgs[] memory args, uint256 declared) =
+      script.argsFor(deployment, _operatorBoth());
+
+    assertEq(declared, 2, "two tags declared");
+    assertEq(args.length, 1, "trimmed to the staged count");
+    assertEq(args[0].version, VERSION_TAG_V2);
+    assertEq(args[0].verifier, address(verifierV2));
+  }
+
+  function test_argsFor_restagesATagMappedToAnotherVerifier() public {
+    assertTrue(_applyInbound(VERSION, address(0xBAD)), "setup: apply failed");
+
+    (VersionedVerifierResolver.InboundImplementationArgs[] memory args, uint256 declared) =
+      script.argsFor(_fixtureDeployment(DEST_ALIAS), _operator());
+
+    assertEq(declared, 1);
+    assertEq(args.length, 1);
+    assertEq(args[0].verifier, address(verifier), "back to the recorded verifier");
+  }
+
+  function test_argsFor_leavesOutARecordedVerifierTheOperatorFileDoesNotDeclare() public {
+    Types.Deployment memory deployment = _deploymentBoth();
+
+    (VersionedVerifierResolver.InboundImplementationArgs[] memory args, uint256 declared) =
+      script.argsFor(deployment, _operator());
+
+    assertEq(declared, 1, "only VERSION is declared");
+    assertEq(args.length, 1);
+    assertEq(args[0].version, VERSION, "the undeclared recorded tag is not staged");
+  }
+
+  function test_argsFor_revertsWhenADeclaredTagHasNoRecordedVerifier() public {
+    Types.Deployment memory deployment = _fixtureDeployment(DEST_ALIAS);
+    Types.OperatorConfig memory operator = _operatorBoth();
+
+    vm.expectRevert(
+      bytes(
+        string.concat(
+          "ConfigLib: no verifier with versionTag 0x00010002 recorded for ", DEST_ALIAS, " - deploy that verifier first"
+        )
+      )
+    );
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    script.argsFor(deployment, operator);
+  }
+
+  // ---------------------------------------------------------------------------
+  //  removalsFor: versions the resolver maps that no verifiers[] entry declares
+  // ---------------------------------------------------------------------------
+
+  function test_removalsFor_withoutTheOptIn_stagesNothing() public {
+    Types.Deployment memory deployment = _deploymentBoth();
+    assertTrue(_applyInbound(VERSION_TAG_V2, address(verifierV2)), "setup: apply failed");
+
+    assertEq(script.removalsFor(deployment, _operator()).length, 0, "undeclared version only warned about");
+  }
+
+  function test_removalsFor_withTheOptIn_stagesEveryUndeclaredVersion() public {
+    _deploySecondVerifier();
+    assertTrue(_applyInbound(VERSION, address(verifier)), "setup: apply failed");
+    assertTrue(_applyInbound(VERSION_TAG_V2, address(verifierV2)), "setup: apply failed");
+    assertTrue(_applyInbound(0xDEADBEEF, address(0xBAD)), "setup: apply failed");
+    script.setRemoveUndeclared(true);
+
+    VersionedVerifierResolver.InboundImplementationArgs[] memory removals =
+      script.removalsFor(_fixtureDeployment(DEST_ALIAS), _operator());
+
+    assertEq(removals.length, 2, "both undeclared versions, not the declared one");
+    assertEq(removals[0].version, VERSION_TAG_V2, "a retired verifier's version");
+    assertEq(removals[1].version, bytes4(0xDEADBEEF), "a version config never declared");
+    assertEq(removals[0].verifier, address(0), "a removal maps the version to zero");
+    assertEq(removals[1].verifier, address(0), "a removal maps the version to zero");
+  }
+
+  function test_removalsFor_withTheOptIn_revertsWhenTheVersionIsStillRecorded() public {
+    Types.Deployment memory deployment = _deploymentBoth();
+    Types.OperatorConfig memory operator = _operator();
+    assertTrue(_applyInbound(VERSION_TAG_V2, address(verifierV2)), "setup: apply failed");
+    script.setRemoveUndeclared(true);
+
+    vm.expectRevert(
+      bytes(
+        string.concat(
+          "ApplyInboundImplementationUpdates: versionTag 0x00010002 has no verifiers[] entry",
+          " but is still in the deployment record of ",
+          DEST_ALIAS,
+          " - restore the verifiers[] entry, or delete the record entry first if the verifier is retired"
+        )
+      )
+    );
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    script.removalsFor(deployment, operator);
+  }
+
+  function test_removalsFor_nothingUndeclared_isEmpty() public {
+    assertTrue(_applyInbound(VERSION, address(verifier)), "setup: apply failed");
+    script.setRemoveUndeclared(true);
+
+    assertEq(script.removalsFor(_fixtureDeployment(DEST_ALIAS), _operator()).length, 0, "declared version stays");
+  }
+
+  // ---------------------------------------------------------------------------
+  //  run: upserts and removals go out as one call
+  // ---------------------------------------------------------------------------
+
+  function test_run_stagesADeclaredTagNoLanePins() public {
+    string memory outputAlias = "test/inbound-no-lane-pins-tag";
+    Types.Deployment memory deployment = _deploymentBoth();
+    assertTrue(_applyInbound(VERSION, address(verifier)), "setup: apply failed");
+
+    script.runSafe(outputAlias, DEST_ALIAS, deployment, _operatorBoth(), _oneDestLane());
+
+    assertEq(_execBatch(_batchPath(outputAlias, BATCH)), 1, "one call");
+    assertEq(_inboundImplementation(VERSION_TAG_V2), address(verifierV2), "the new tag is mapped");
+    assertEq(_inboundImplementation(VERSION), address(verifier), "the lane's tag is untouched");
+  }
+
+  function test_run_stagesADeclaredTagOnAChainNoLaneTargets() public {
+    string memory outputAlias = "test/inbound-no-dest-lanes";
+
+    script.runSafe(outputAlias, DEST_ALIAS, _fixtureDeployment(DEST_ALIAS), _operator(), _noLanes());
+
+    assertEq(_execBatch(_batchPath(outputAlias, BATCH)), 1, "one call");
+    assertEq(_inboundImplementation(VERSION), address(verifier));
+  }
+
+  function test_run_withTheOptIn_upsertsAndRemovesInOneCall() public {
+    string memory outputAlias = "test/inbound-upsert-and-remove";
+    _deploySecondVerifier();
+    assertTrue(_applyInbound(VERSION_TAG_V2, address(verifierV2)), "setup: apply failed");
+    script.setRemoveUndeclared(true);
+
+    script.runSafe(outputAlias, DEST_ALIAS, _fixtureDeployment(DEST_ALIAS), _operator(), _oneDestLane());
+
+    assertEq(_execBatch(_batchPath(outputAlias, BATCH)), 1, "one call carries both");
+    assertEq(_inboundImplementation(VERSION), address(verifier), "declared tag mapped");
+    assertEq(_inboundImplementation(VERSION_TAG_V2), address(0), "undeclared tag cleared");
+    assertEq(resolver.getAllInboundImplementations().length, 1, "and no longer listed");
+  }
+
+  function test_run_withoutTheOptIn_leavesTheUndeclaredVersionMapped() public {
+    string memory outputAlias = "test/inbound-undeclared-left";
+    string memory path = _plantStaleBatch(outputAlias, BATCH);
+    Types.Deployment memory deployment = _deploymentBoth();
+    assertTrue(_applyInbound(VERSION, address(verifier)), "setup: apply failed");
+    assertTrue(_applyInbound(VERSION_TAG_V2, address(verifierV2)), "setup: apply failed");
+
+    script.runSafe(outputAlias, DEST_ALIAS, deployment, _operator(), _oneDestLane());
+
+    assertFalse(vm.exists(path), "nothing staged");
+    assertEq(_inboundImplementation(VERSION_TAG_V2), address(verifierV2), "still mapped");
+  }
+
+  function test_run_revertsWhenALaneIntoTheChainPinsAnUndeclaredTag() public {
+    Types.Deployment memory deployment = _deploymentBoth();
+    Types.LaneConfig[] memory lanes = new Types.LaneConfig[](1);
+    lanes[0] = _lane("zz-scratch-src-chain", DEST_ALIAS, VERSION_TAG_V2);
+    Types.OperatorConfig memory operator = _operator();
+    script.setRemoveUndeclared(true);
+
+    vm.expectRevert(
+      bytes(
+        string.concat(
+          "ApplyInboundImplementationUpdates: lane test-lane pins versionTag 0x00010002,",
+          " which has no verifiers[] entry in config/operator/chains/",
+          DEST_ALIAS,
+          ".json"
+        )
+      )
+    );
+    script.runSafe("test/inbound-lane-pins-undeclared", DEST_ALIAS, deployment, operator, lanes);
+  }
+
+  function test_run_aLaneFromTheChainMayPinAnUndeclaredTag() public {
+    string memory outputAlias = "test/inbound-source-lane-ignored";
+    Types.LaneConfig[] memory lanes = new Types.LaneConfig[](1);
+    lanes[0] = _lane(DEST_ALIAS, "zz-scratch-other-chain", VERSION_TAG_V2);
+
+    script.runSafe(outputAlias, DEST_ALIAS, _fixtureDeployment(DEST_ALIAS), _operator(), lanes);
+
+    assertEq(_execBatch(_batchPath(outputAlias, BATCH)), 1, "only lanes INTO the chain are checked");
   }
 
   // ---------------------------------------------------------------------------
   //  run: a run that stages nothing still clears the previous run's batch
   // ---------------------------------------------------------------------------
 
-  string internal constant DEST_ALIAS = "zz-scratch-dest-chain";
+  function test_run_noDeclaredVerifiers_removesStaleBatch() public {
+    string memory outputAlias = "test/inbound-no-declared-verifiers";
+    string memory path = _plantStaleBatch(outputAlias, BATCH);
+    Types.OperatorConfig memory operator;
+    operator.aliasName = DEST_ALIAS;
 
-  function test_run_noDestLanes_removesStaleBatch() public {
-    string memory outputAlias = "test/inbound-no-dest-lanes";
-    string memory path = _plantStaleBatch(outputAlias, "apply-inbound-implementations");
-
-    script.runSafe(outputAlias, DEST_ALIAS, _fixtureDeployment(DEST_ALIAS), new Types.LaneConfig[](0));
+    script.runSafe(outputAlias, DEST_ALIAS, _fixtureDeployment(DEST_ALIAS), operator, _noLanes());
 
     assertFalse(vm.exists(path), "stale batch removed rather than left importable");
   }
 
   function test_run_everyVersionCurrent_removesStaleBatch() public {
     string memory outputAlias = "test/inbound-every-version-current";
-    string memory path = _plantStaleBatch(outputAlias, "apply-inbound-implementations");
+    string memory path = _plantStaleBatch(outputAlias, BATCH);
     assertTrue(_applyInbound(VERSION, address(verifier)), "setup: apply failed");
-    Types.LaneConfig[] memory lanes = new Types.LaneConfig[](1);
-    lanes[0] = _lane("zz-scratch-src-chain", DEST_ALIAS, VERSION);
 
-    script.runSafe(outputAlias, DEST_ALIAS, _fixtureDeployment(DEST_ALIAS), lanes);
+    script.runSafe(outputAlias, DEST_ALIAS, _fixtureDeployment(DEST_ALIAS), _operator(), _oneDestLane());
 
     assertFalse(vm.exists(path), "stale batch removed rather than left importable");
+  }
+
+  // ---------------------------------------------------------------------------
+  //  run: the recorded verifier is checked on-chain before it is staged
+  // ---------------------------------------------------------------------------
+
+  function _recordedVerifierError(
+    address verifierAddr,
+    string memory reason
+  ) internal pure returns (bytes memory) {
+    return bytes(
+      string.concat(
+        "ConfigLib: verifier ", vm.toString(verifierAddr), " recorded for 0x00010001 on ", DEST_ALIAS, reason
+      )
+    );
+  }
+
+  function test_run_revertsWhenRecordedVerifierHasNoCode() public {
+    address codeless = address(0xC0DE1E55);
+    Types.Deployment memory deployment = _fixtureDeployment(DEST_ALIAS);
+    deployment.verifiers = _verifiersOf(codeless);
+    Types.OperatorConfig memory operator = _operator();
+    Types.LaneConfig[] memory lanes = _oneDestLane();
+    bytes memory err = _recordedVerifierError(codeless, " has no code - deploy never landed, or wrong --rpc-url?");
+
+    vm.expectRevert(err);
+    script.runSafe("test/inbound-codeless-verifier", DEST_ALIAS, deployment, operator, lanes);
+  }
+
+  function test_run_revertsWhenRecordedVerifierReportsAnotherTag() public {
+    _deploySecondVerifier();
+    Types.Deployment memory deployment = _fixtureDeployment(DEST_ALIAS);
+    deployment.verifiers = _verifiersOf(address(verifierV2));
+    Types.OperatorConfig memory operator = _operator();
+    Types.LaneConfig[] memory lanes = _oneDestLane();
+    bytes memory err = _recordedVerifierError(address(verifierV2), " reports versionTag 0x00010002");
+
+    vm.expectRevert(err);
+    script.runSafe("test/inbound-mislabeled-verifier", DEST_ALIAS, deployment, operator, lanes);
+  }
+
+  /// @dev A mislabeled record the resolver already routes to still fails, rather than reading as current.
+  function test_run_revertsOnMislabeledVerifierAlreadyMapped() public {
+    _deploySecondVerifier();
+    assertTrue(_applyInbound(VERSION, address(verifierV2)), "setup: apply failed");
+    Types.Deployment memory deployment = _fixtureDeployment(DEST_ALIAS);
+    deployment.verifiers = _verifiersOf(address(verifierV2));
+    Types.OperatorConfig memory operator = _operator();
+    Types.LaneConfig[] memory lanes = _oneDestLane();
+    bytes memory err = _recordedVerifierError(address(verifierV2), " reports versionTag 0x00010002");
+
+    vm.expectRevert(err);
+    script.runSafe("test/inbound-mislabeled-verifier-mapped", DEST_ALIAS, deployment, operator, lanes);
   }
 }

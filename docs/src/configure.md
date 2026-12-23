@@ -113,8 +113,8 @@ from that source selector until they are removed explicitly. To retire a lane co
 4. `make drift CHAIN=<dest>` reports any committee still left behind as
    `DRIFT_DETECTED verifier <tag> signature config for a source selector no lane declares`.
 5. On the source chain, drift also reports the resolver's outbound entry for the retired
-   destination as `resolver outbound impl for a dest selector no lane declares`; see
-   [Operational notes](operations.md#rotating-a-verifier).
+   destination as `resolver outbound impl for a dest selector no lane declares`. Clear it with
+   `REMOVE_UNDECLARED_OUTBOUND_IMPLEMENTATIONS=true make apply-outbound CHAIN=<source>`.
 
 ## What each script configures
 
@@ -129,7 +129,7 @@ Ten scripts across three contracts. Every one is a single privileged call.
 | `SetAllowedFinalityConfig` | verifier | the chain | verifier owner | `run(string,bytes4)` | `operator/chains/*.json` → `verifiers[]` entry for tag → `allowedFinality` |
 | `UpdateStorageLocations` | verifier | the chain | **`storageLocationsAdmin`** | `run(string,bytes4)` | `operator/chains/*.json` → `verifiers[]` entry for tag → `storageLocations` |
 | `ApplyOutboundImplementationUpdates` | resolver | **source** of each lane | resolver owner | `run(string)` | `operator/lanes/*.json` → dest selector + lane `versionTag` |
-| `ApplyInboundImplementationUpdates` | resolver | the chain | resolver owner | `run(string)` | `operator/lanes/*.json` → lane `versionTag` for inbound dest |
+| `ApplyInboundImplementationUpdates` | resolver | the chain | resolver owner | `run(string)` | `operator/chains/*.json` → `verifiers[]` tags |
 | `SetFeeAggregator` | resolver | the chain | resolver owner | `run(string)` | `operator/chains/*.json` → `resolver.roles.feeAggregator` |
 | `ApplyFactoryAllowlistUpdates` | factory | the chain | factory owner | `run(string)` | `operator/chains/*.json` → `factory.roles.allowlist` |
 
@@ -231,8 +231,8 @@ make set-fee-aggregator CHAIN=sepolia RPC_URL=$SEPOLIA_RPC_URL OUTPUT_MODE=EOA
 - **`ApplyOutboundImplementationUpdates`** — maps each destination selector to this chain's
   **local** verifier for that lane's `versionTag`. Per lane, but batched: one call carries
   every outbound destination whose source is this chain.
-- **`ApplyInboundImplementationUpdates`** — maps each lane's `versionTag` (for lanes whose
-  **dest** is this chain) to the local verifier recorded for that tag. Keyed by **version,
+- **`ApplyInboundImplementationUpdates`** — maps each `versionTag` the chain's operator file
+  declares in `verifiers[]` to the local verifier recorded for that tag. Keyed by **version,
   not by source chain** — an incoming message carries the tag it was sealed with. Tags
   already matching on-chain are skipped, so `--rpc-url` is required even in SAFE mode.
 - **`SetFeeAggregator`** — where the resolver sends withdrawn fees. Distinct from the

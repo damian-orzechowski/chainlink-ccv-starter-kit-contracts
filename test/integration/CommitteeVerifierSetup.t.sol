@@ -130,6 +130,29 @@ abstract contract CommitteeVerifierSetup is Test {
     assertTrue(vm.exists(path), "setup: stale batch planted");
   }
 
+  /// @notice Where a script run with `outputAlias` writes its `name` batch.
+  function _batchPath(
+    string memory outputAlias,
+    string memory name
+  ) internal pure returns (string memory) {
+    return string.concat("out/safe/", outputAlias, "/", name, ".json");
+  }
+
+  /// @notice Executes every transaction of the Safe batch at `path` as this test, in order.
+  /// @return count How many transactions the batch held.
+  function _execBatch(
+    string memory path
+  ) internal returns (uint256 count) {
+    string memory json = vm.readFile(path);
+    while (vm.keyExistsJson(json, string.concat(".transactions[", vm.toString(count), "]"))) {
+      string memory key = string.concat(".transactions[", vm.toString(count), "]");
+      (bool ok,) =
+        vm.parseJsonAddress(json, string.concat(key, ".to")).call(vm.parseJsonBytes(json, string.concat(key, ".data")));
+      assertTrue(ok, "batch transaction reverted");
+      ++count;
+    }
+  }
+
   /// @notice Sanity check that the fixture wired up as expected.
   function test_setup_wiring() public view {
     assertEq(resolver.owner(), address(this), "resolver owner");

@@ -172,6 +172,18 @@ contract SnapshotOperatorBpsTest is CommitteeVerifierSetup {
     assertTrue(policies[0].requireAllTokensPriced);
   }
 
+  /// @dev The kind is read from the chain: a bps verifier recorded as stock keeps its flag.
+  function test_snapshotBpsPolicies_readsABpsVerifierRecordedAsStock() public {
+    bps.setRequireAllTokensPriced(true);
+    Types.Deployment memory deployment = _deployment();
+    deployment.verifiers[1].contractName = "CommitteeVerifier";
+    BpsConfigLib.VerifierBpsPolicy[] memory policies = script.snapshotBpsPolicies(deployment);
+
+    assertEq(policies.length, 1, "the bps verifier is found by what it is, not its label");
+    assertEq(policies[0].versionTag, BPS_TAG);
+    assertTrue(policies[0].requireAllTokensPriced);
+  }
+
   // ===========================================================================
   //  written file
   // ===========================================================================

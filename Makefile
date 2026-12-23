@@ -234,7 +234,7 @@ remove-price-adapter: ## bps verifiers only: unregister TOKEN's adapter on every
 	$(call run-script,script/configure/RemovePriceAdapter.s.sol,"run(string,address)",$(CHAIN) $(TOKEN))
 
 # ---- configure: resolver-scoped (CHAIN only) ----
-apply-inbound:    ## resolver inbound map (versionTag -> verifier) for lanes INTO this chain | caller=owner | mode=eoa,safe
+apply-inbound:    ## resolver inbound map (versionTag -> verifier) for every verifier declared on this chain | caller=owner | mode=eoa,safe
 	$(call run-script,script/configure/ApplyInboundImplementationUpdates.s.sol,"run(string)",$(CHAIN))
 
 apply-outbound:   ## resolver outbound map (dest selector -> verifier) for lanes FROM this chain | caller=owner | mode=eoa,safe

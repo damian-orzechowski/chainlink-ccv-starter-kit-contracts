@@ -58,11 +58,17 @@ contract SetFeeAggregator is BaseScript {
     _initOutput(chainAlias);
     allowZeroFeeAggregator = vm.envOr("ALLOW_ZERO_FEE_AGGREGATOR", false);
 
-    Types.OperatorConfig memory operator = ConfigLib.readOperator(chainAlias);
-    Types.Deployment memory deployment = ConfigLib.readDeployment(chainAlias);
-    require(
-      deployment.resolver != address(0), string.concat("SetFeeAggregator: resolver not recorded for ", chainAlias)
-    );
+    _run(chainAlias, ConfigLib.readOperator(chainAlias), ConfigLib.readDeployment(chainAlias));
+  }
+
+  /// @dev run() past output selection, with its config reads as parameters so a test can
+  ///      drive it without the env or `config/`.
+  function _run(
+    string memory chainAlias,
+    Types.OperatorConfig memory operator,
+    Types.Deployment memory deployment
+  ) internal {
+    _assertReachable(deployment.resolver, "resolver");
 
     console2.log("[SetFeeAggregator] chain:", chainAlias);
     console2.log("  target resolver:", deployment.resolver);

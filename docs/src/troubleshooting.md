@@ -55,6 +55,8 @@ are always **0** clean, **1** finding, **2** could not run.
 | parity fails on `versionTag` | lane tag ≠ recorded verifier on one chain | deploy verifier with that tag on both chains, or fix the lane file |
 | signer sets never checked on a chain | chain is only ever a lane *source* | signer config lives on the destination — run drift on the dest chain too |
 | drift: `signature config for a source selector no lane declares` | a committee is still live on that verifier for a lane that was retired or repinned to another tag | `REMOVE_UNDECLARED_SIGNATURE_CONFIGS=true make apply-signature-configs CHAIN=… TAG=…`; during a verifier rotation, expected until the old verifier drains |
+| drift: `resolver inbound impl for UNDECLARED versionTag` | the resolver maps a tag that has no `verifiers[]` entry in the chain's operator file: a retired verifier, or an entry that was never added | add the entry, or, once the verifier has drained, clear the mapping: delete its deployment record entry if it has one, then run `REMOVE_UNDECLARED_INBOUND_IMPLEMENTATIONS=true make apply-inbound CHAIN=…` |
+| drift: `resolver outbound impl for a dest selector no lane declares` | the resolver still routes sends to a destination whose lane file was retired | `REMOVE_UNDECLARED_OUTBOUND_IMPLEMENTATIONS=true make apply-outbound CHAIN=…` |
 
 ## Signing and RPC
 
@@ -68,7 +70,7 @@ are always **0** clean, **1** finding, **2** could not run.
 
 - **Wrong `rmn` at deploy** — immutable, no getter; only prevention is careful review before `deploy-verifier`.
 - **Placeholder config applied cleanly** — drift and parity compare config to chain, not intent to production readiness.
-- **Retired lane still routable on-chain** — deleting a lane file stops configure scripts from mentioning it, but nothing automatically clears the outbound mapping; see [Operational notes](operations.md#rotating-a-verifier).
+- **Retired lane still routable on-chain** — deleting a lane file stops configure scripts from mentioning it, but the outbound mapping stays until `REMOVE_UNDECLARED_OUTBOUND_IMPLEMENTATIONS=true make apply-outbound` clears it; see [Retiring a lane](configure.md#retiring-a-lane).
 - **Retired lane's `remoteChainConfig` on the source verifier** — the verifier keeps it in a mapping with no enumerating getter, so once the lane file is gone neither drift nor any script can see it. Pause the lane (`make pause-lane`) *before* moving its file out; see [Retiring a lane](configure.md#retiring-a-lane). (The destination committee, by contrast, is enumerable: drift flags it and `REMOVE_UNDECLARED_SIGNATURE_CONFIGS=true` revokes it.)
 
 For deploy-time revert messages in full, see the table in [Deploying §3](deploy.md#3-deploy-the-verifier).

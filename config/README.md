@@ -255,6 +255,8 @@ Notes:
 - `DriftCheck` compares every RECORDED verifier against ITS entry; a recorded
   verifier without one is drift. Delete an entry together with its deployment record
   when the verifier retires.
+- The `verifiers[]` tags declare the resolver's inbound map: `apply-inbound` maps each one
+  to its recorded verifier, and `DriftCheck` reports any other tag the resolver holds.
 
 ## `operator.json`
 
@@ -290,7 +292,7 @@ as plain fields (`args`) and pre-ABI-encoded (`encodedArgs`, what
 this file: it records what was deployed, not current intent.
 
 The `verifiers` array maps each DEPLOYED catalogued versionTag to its entry on this
-chain — the stored mirror of the resolver's inbound map: one entry per live verifier,
+chain — the address the resolver's inbound map gets for each declared tag: one entry per live verifier,
 tags unique per chain. `DeployVerifier` APPENDS an entry per deploy (a duplicate tag
 reverts; `ALLOW_TAG_REPLACE=true` replaces that entry, for redoing a deploy that went
 wrong before anything referenced it — never while it carries traffic).
@@ -344,8 +346,11 @@ rejects a record whose entries are missing their `args`/`encodedArgs` rather tha
 them as zeroes. `contract` is the one exception: an entry without it predates the field and
 reads as `CommitteeVerifier`.
 
-Retiring a verifier once its lanes have drained: stage an inbound update of
-`{tag, address(0)}` on the resolver, then delete the entry from the record.
-`DriftCheck` compares the inbound map closed-world, so an entry left in only one of
-the two places is reported as drift.
+Retiring a verifier once its lanes have drained: revoke its committees and sweep its fees
+first (both need the record entry), delete its `verifiers[]` entry from the operator file
+together with its entry in the record, then run `REMOVE_UNDECLARED_INBOUND_IMPLEMENTATIONS=true make
+apply-inbound` (it stages `{tag, address(0)}` on the resolver, and refuses while the record
+still holds the tag).
+`DriftCheck` compares the inbound map closed-world against the `verifiers[]` entries, so a
+tag left on the resolver or in the record without one is reported as drift.
 

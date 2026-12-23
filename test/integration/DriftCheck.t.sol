@@ -376,8 +376,8 @@ contract DriftCheckTest is CommitteeVerifierSetup {
     );
   }
 
-  /// @dev CLOSED WORLD, inbound: an on-chain registration whose tag is not in the
-  ///      deployment record is attack surface and must be drift.
+  /// @dev CLOSED WORLD, inbound: an on-chain registration whose tag the operator file
+  ///      does not declare is attack surface and must be drift.
   function test_drift_unknownInboundRegistration() public {
     VersionedVerifierResolver.InboundImplementationArgs[] memory rogue =
       new VersionedVerifierResolver.InboundImplementationArgs[](1);
@@ -391,9 +391,9 @@ contract DriftCheckTest is CommitteeVerifierSetup {
     );
   }
 
-  /// @dev CLOSED WORLD, inbound: a recorded verifier the resolver does not serve is
+  /// @dev CLOSED WORLD, inbound: a declared verifier the resolver does not serve is
   ///      drift (its in-flight messages would stop verifying).
-  function test_drift_recordedTagNotRegisteredInbound() public {
+  function test_drift_declaredTagNotRegisteredInbound() public {
     _deploySecondVerifier();
     Types.Deployment memory deployment = _deployment();
     deployment.verifiers = new Types.VerifierDeployment[](2);
@@ -402,9 +402,52 @@ contract DriftCheckTest is CommitteeVerifierSetup {
     deployment.verifiers[1].versionTag = VERSION_TAG_V2;
     deployment.verifiers[1].addr = address(verifierV2);
     assertEq(
+      script.checkResolverImplementations(deployment, _rolesBothVerifiers(), _lanes()),
+      1,
+      "declared-but-unregistered verifier must be drift"
+    );
+  }
+
+  /// @dev A declared tag with no recorded verifier has no address to map: one drift.
+  function test_drift_declaredTagWithoutRecordedVerifier() public view {
+    assertEq(
+      script.checkResolverImplementations(_deployment(), _rolesBothVerifiers(), _lanes()),
+      1,
+      "declared tag that was never deployed"
+    );
+  }
+
+  /// @dev A recorded verifier with no `verifiers[]` entry is not expected inbound. Its
+  ///      missing entry is reported by `checkRoles`.
+  function test_recordedTagWithoutOperatorEntry_isNotExpectedInbound() public {
+    _deploySecondVerifier();
+    Types.Deployment memory deployment = _deployment();
+    deployment.verifiers = new Types.VerifierDeployment[](2);
+    deployment.verifiers[0] = _verifierRecord(VERSION_TAG, address(verifier));
+    deployment.verifiers[1] = _verifierRecord(VERSION_TAG_V2, address(verifierV2));
+
+    assertEq(script.checkResolverImplementations(deployment, _roles(), _lanes()), 0, "not expected inbound");
+    assertEq(script.checkRoles(deployment, _roles()), 1, "reported as a missing verifiers[] entry");
+  }
+
+  /// @dev The same verifier once the resolver maps it: an undeclared registration.
+  function test_drift_registeredInboundForRecordedTagWithoutOperatorEntry() public {
+    _deploySecondVerifier();
+    VersionedVerifierResolver.InboundImplementationArgs[] memory inbound =
+      new VersionedVerifierResolver.InboundImplementationArgs[](1);
+    inbound[0] =
+      VersionedVerifierResolver.InboundImplementationArgs({version: VERSION_TAG_V2, verifier: address(verifierV2)});
+    resolver.applyInboundImplementationUpdates(inbound);
+
+    Types.Deployment memory deployment = _deployment();
+    deployment.verifiers = new Types.VerifierDeployment[](2);
+    deployment.verifiers[0] = _verifierRecord(VERSION_TAG, address(verifier));
+    deployment.verifiers[1] = _verifierRecord(VERSION_TAG_V2, address(verifierV2));
+
+    assertEq(
       script.checkResolverImplementations(deployment, _roles(), _lanes()),
       1,
-      "recorded-but-unregistered verifier must be drift"
+      "a recorded verifier does not declare its own inbound entry"
     );
   }
 
