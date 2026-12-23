@@ -6,6 +6,8 @@ import {BaseScript} from "../../src/lib/BaseScript.sol";
 import {Types} from "../../src/lib/Types.sol";
 import {CommitteeVerifierSetup} from "./CommitteeVerifierSetup.t.sol";
 import {VersionedVerifierResolver} from "@chainlink/contracts-ccip/contracts/ccvs/VersionedVerifierResolver.sol";
+import {BaseVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/components/BaseVerifier.sol";
+import {IRouter} from "@chainlink/contracts-ccip/contracts/interfaces/IRouter.sol";
 
 /// @dev Drives run()'s body in SAFE mode with in-memory config: the env and `config/` are
 ///      process-global, so going through them would make the test order-sensitive.
@@ -239,5 +241,69 @@ contract ApplyOutboundImplementationUpdatesTest is CommitteeVerifierSetup {
       .runSafe(outputAlias, SRC_ALIAS, _deployment(), new Types.LaneConfig[](0));
 
     assertFalse(vm.exists(path), "stale batch removed rather than left importable");
+  }
+
+  // ---------------------------------------------------------------------------
+  //  argsFor: a cutover must not reopen a paused lane
+  // ---------------------------------------------------------------------------
+
+  address internal constant LIVE_ROUTER = address(0x0BF3dE8c5D3e8A2B34D2BEeB17ABfCeBaf363A59);
+
+  /// @dev Sets DEST_FUJI's remote chain config on the fixture verifier.
+  function _configureFuji(
+    address router
+  ) internal {
+    BaseVerifier.RemoteChainConfigArgs[] memory args = new BaseVerifier.RemoteChainConfigArgs[](1);
+    args[0] = BaseVerifier.RemoteChainConfigArgs({
+      router: IRouter(router),
+      remoteChainSelector: DEST_FUJI,
+      allowlistEnabled: false,
+      feeUSDCents: 50,
+      gasForVerification: 200000,
+      payloadSizeBytes: 32
+    });
+    verifier.applyRemoteChainConfigUpdates(args);
+  }
+
+  function test_argsFor_refusesToRouteAPausedLaneToALiveVerifier() public {
+    _configureFuji(LIVE_ROUTER);
+    // The lane file records the pause: router 0x0.
+    Types.LaneConfig memory lane = _outboundLane(SRC_ALIAS, DEST_FUJI, VERSION_TAG);
+
+    vm.expectRevert(
+      bytes(
+        string.concat(
+          "ApplyOutboundImplementationUpdates: lane test-lane is paused (router 0x0 in its lane file), but verifier ",
+          vm.toString(address(verifier)),
+          " still has a live router for its destination - routing to it would reopen the lane; run make pause-lane",
+          " LANE=test-lane PAUSE_TARGET=declared first, as that verifier's owner"
+        )
+      )
+    );
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    script.argsFor(_oneLane(lane), SRC_ALIAS, _deployment());
+  }
+
+  function test_argsFor_routesAPausedLaneToAPausedVerifier() public {
+    _configureFuji(address(0));
+    (
+      VersionedVerifierResolver.OutboundImplementationArgs[] memory args,
+      // only the staged calls matter here
+      // forge-lint: disable-next-line(unused-return)
+    ) = script.argsFor(_oneLane(_outboundLane(SRC_ALIAS, DEST_FUJI, VERSION_TAG)), SRC_ALIAS, _deployment());
+    assertEq(args.length, 1, "staged: the verifier is paused too");
+  }
+
+  function test_argsFor_routesALiveLaneToALiveVerifier() public {
+    _configureFuji(LIVE_ROUTER);
+    Types.LaneConfig memory lane = _outboundLane(SRC_ALIAS, DEST_FUJI, VERSION_TAG);
+    lane.remote.router = LIVE_ROUTER;
+    (
+      VersionedVerifierResolver.OutboundImplementationArgs[] memory args,
+      // only the staged calls matter here
+      // forge-lint: disable-next-line(unused-return)
+    ) = script.argsFor(_oneLane(lane), SRC_ALIAS, _deployment());
+    assertEq(args.length, 1, "staged: the lane is not paused");
   }
 }
