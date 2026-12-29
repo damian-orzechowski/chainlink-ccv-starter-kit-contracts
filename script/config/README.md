@@ -38,7 +38,9 @@ CREATED config/chains/sepolia.json from api: router, rmn, chainId, feeTokens, ex
 **Bootstrap never overwrites.** Re-running against an existing file prints `OK` when it
 agrees with the source, or `WARN` with a field-by-field diff — and writes nothing — when
 it does not. That asymmetry is deliberate: an existing file may carry an `rmn` already
-baked immutably into a deployed verifier.
+baked immutably into a deployed verifier. The new file is published with a hard link, which
+fails rather than replace a file another writer created mid-run; that run reports
+`GUARD FAIL` and exits 2.
 
 ## `check` — drift detection, read-only
 
