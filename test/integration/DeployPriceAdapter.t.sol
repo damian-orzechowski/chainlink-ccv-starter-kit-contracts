@@ -142,6 +142,25 @@ contract DeployPriceAdapterTest is Test {
     );
   }
 
+  /// @dev L-32: with a feed set, the constructor reverts InvalidGracePeriod outside
+  ///      [GRACE_PERIOD_MIN, GRACE_PERIOD_MAX]; the parser now says so first.
+  function test_readOperator_rejectsAGracePeriodOutOfBoundsWithAFeed() public {
+    _expectOperatorRevert(
+      "sequencer-zero-grace", _l2EntryWith(OTHER_TOKEN, SEQUENCER, 0), ".priceAdapters[0].gracePeriod 0 in "
+    );
+    _expectOperatorRevert(
+      "sequencer-short-grace", _l2EntryWith(OTHER_TOKEN, SEQUENCER, 59), "must be in [60, 21600] seconds"
+    );
+    _expectOperatorRevert(
+      "sequencer-long-grace", _l2EntryWith(OTHER_TOKEN, SEQUENCER, 21601), "must be in [60, 21600] seconds"
+    );
+  }
+
+  function test_readOperator_acceptsTheGracePeriodBoundsWithAFeed() public {
+    _readOperator("sequencer-min-grace", _l2EntryWith(OTHER_TOKEN, SEQUENCER, 60));
+    _readOperator("sequencer-max-grace", _l2EntryWith(OTHER_TOKEN, SEQUENCER, 21600));
+  }
+
   function test_readOperator_rejectsAnUnknownContract() public {
     _expectOperatorRevert(
       "unknown-contract", '{"contract":"SomethingElse"}', "must be WstETHUSDPriceAdapter or WstETHUSDL2PriceAdapter"

@@ -37,6 +37,25 @@ one strands fees); `ALLOW_ZERO_FEE_AGGREGATOR=true` downgrades that to a `WARN`.
 scripts parse lazily, so without this a broken file surfaces only when the first script
 touches it, possibly mid-ceremony. Run it first, on every config edit.
 
+It also checks, offline, the invariants the contracts or later scripts would otherwise
+reject mid-ceremony:
+
+- each lane's `gasForVerification` is non-zero (the lane template ships `0`), and its
+  `allowedSenders` hold no zero address, no duplicate, and are empty unless
+  `allowlistEnabled` is true;
+- every `verifiers[]` entry's tag is catalogued in `config/operator.json`, and a declared
+  committee follows the `apply-signature-configs` rules: threshold in `[1, signers]`, no zero
+  or duplicate signer, and (unless `ALLOW_WEAK_COMMITTEE=true`) not 1-of-1, not N-of-N,
+  threshold above 2/3;
+- no two chain files share a `chainId` or `chainSelector`;
+- every deployment record that has a resolver records the same address, and each recorded
+  verifier's `rmn` matches its chain file;
+- an L2 price adapter with a `sequencerUptimeFeed` has a `gracePeriod` within the adapter's
+  bounds (60 s to 6 h).
+
+A chain or operator file that does not parse fails on its own line, and the lanes that
+reference it report their endpoint as not checked, instead of the run stopping there.
+
 Two lane files for the **same** direction (same aliases, or same selectors) fail whatever
 their tags: see [one file per directed lane](configure.md#one-file-per-directed-lane).
 
