@@ -99,6 +99,23 @@ contract BpsFeeCommitteeVerifierTest is Test {
     m.extraArgs = "";
   }
 
+  /// @dev Rewrites `dest`'s base config with only the router changed.
+  function _setRouter(
+    uint64 dest,
+    address router
+  ) internal {
+    BaseVerifier.RemoteChainConfigArgs[] memory args = new BaseVerifier.RemoteChainConfigArgs[](1);
+    args[0] = BaseVerifier.RemoteChainConfigArgs({
+      router: IRouter(router),
+      remoteChainSelector: dest,
+      allowlistEnabled: false,
+      feeUSDCents: FLAT_FEE,
+      gasForVerification: GAS,
+      payloadSizeBytes: PAYLOAD
+    });
+    verifier.applyRemoteChainConfigUpdates(args);
+  }
+
   function _msg(
     address token,
     uint256 amount
@@ -240,6 +257,25 @@ contract BpsFeeCommitteeVerifierTest is Test {
   function test_setFeeConfig_revertsWhenEnablingUnconfiguredLane() public {
     vm.expectRevert(abi.encodeWithSelector(BaseVerifier.RemoteChainNotSupported.selector, UNCONFIGURED));
     verifier.setFeeConfig(UNCONFIGURED, BpsFeeConfig({feeBps: 5, minFeeUSDCents: 10, capUSDCents: 1000, enabled: true}));
+  }
+
+  /// @dev The policy is stored while DEST is paused, getFee still reverts, and the new
+  ///      policy is the one charged once the router is set again.
+  function test_setFeeConfig_updatesAPausedLane() public {
+    _setRouter(DEST, address(0));
+    verifier.setFeeConfig(DEST, BpsFeeConfig({feeBps: 8, minFeeUSDCents: 10, capUSDCents: 1000, enabled: true}));
+    assertEq(verifier.getFeeConfig(DEST).feeBps, 8);
+
+    vm.expectRevert(abi.encodeWithSelector(BaseVerifier.RemoteChainNotSupported.selector, DEST));
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    verifier.getFee(DEST, _msg(tokenA, 1e18), "", bytes4(0));
+
+    _setRouter(DEST, makeAddr("router"));
+    // the other return values are deliberately ignored
+    // forge-lint: disable-next-line(unused-return)
+    (uint16 fee,,) = verifier.getFee(DEST, _msg(tokenA, 1e18), "", bytes4(0));
+    assertEq(fee, 80, "$1000 at 8 bps");
   }
 
   function test_setFeeConfig_allowsDisablingUnconfiguredLane() public {
