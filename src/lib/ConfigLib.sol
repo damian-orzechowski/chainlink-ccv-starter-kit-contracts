@@ -288,6 +288,15 @@ library ConfigLib {
   function readLane(
     string memory laneName
   ) internal view returns (Types.LaneConfig memory lane) {
+    lane = readLaneUnchecked(laneName);
+    requireLaneMatchesChains(lane);
+  }
+
+  /// @notice `readLane` without the chain-file check. For LaneParityCheck, which reports
+  ///         a selector mismatch as a finding.
+  function readLaneUnchecked(
+    string memory laneName
+  ) internal view returns (Types.LaneConfig memory lane) {
     lane = readLaneByPath(lanePath(laneName));
     require(
       _stringsEqual(lane.name, laneName),
@@ -296,8 +305,7 @@ library ConfigLib {
   }
 
   /// @notice Returns the file paths of every real lane config (skips `_template`,
-  ///         `*.example.json` and `zz-scratch-*` test fixtures). Feed each path to
-  ///         `readLaneByPath`.
+  ///         `*.example.json` and `zz-scratch-*` test fixtures).
   /// @dev For callers that need "every lane touching chain X" — they filter on
   ///      `lane.source`/`lane.dest`. To fetch a single known lane, use `readLane`.
   /// @dev Sorted before returning. `vm.readDir` order is filesystem-dependent, and the
@@ -341,26 +349,77 @@ library ConfigLib {
     }
   }
 
-  /// @notice Every lane in `config/operator/lanes/`, parsed. Reverts when two files
-  ///         declare the same direction (see `requireUniqueDirections`).
+  /// @notice Every lane in `config/operator/lanes/`, parsed and checked against its chain
+  ///         files (see `readLanesByPaths`). Reverts when two files declare the same
+  ///         direction (see `requireUniqueDirections`).
   function readLanes() internal view returns (Types.LaneConfig[] memory lanes) {
     string[] memory paths = listLanes();
-    lanes = _readLanePaths(paths);
+    lanes = readLanesByPaths(paths);
     requireUniqueDirections(lanes, paths);
   }
 
-  /// @notice Every lane, parsed, without the same-direction check. Used by DriftCheck.
-  function readLanesAllowingDuplicates() internal view returns (Types.LaneConfig[] memory) {
-    return _readLanePaths(listLanes());
-  }
-
-  function _readLanePaths(
-    string[] memory paths
-  ) private view returns (Types.LaneConfig[] memory lanes) {
+  /// @notice Every lane, parsed, without the chain-file or same-direction checks. For
+  ///         DriftCheck, which reports both as drift.
+  function readLanesUnchecked() internal view returns (Types.LaneConfig[] memory lanes) {
+    string[] memory paths = listLanes();
     lanes = new Types.LaneConfig[](paths.length);
     for (uint256 i = 0; i < paths.length; ++i) {
       lanes[i] = readLaneByPath(paths[i]);
     }
+  }
+
+  /// @notice The lanes at `paths`, parsed, each checked with `requireLaneMatchesChains`.
+  function readLanesByPaths(
+    string[] memory paths
+  ) internal view returns (Types.LaneConfig[] memory lanes) {
+    lanes = new Types.LaneConfig[](paths.length);
+    for (uint256 i = 0; i < paths.length; ++i) {
+      lanes[i] = readLaneByPath(paths[i]);
+      requireLaneMatchesChains(lanes[i]);
+    }
+  }
+
+  /// @notice Reverts unless each end of `lane` carries the chainSelector of the chain
+  ///         file its alias names (see `requireEndpointSelectorMatchesChain`).
+  function requireLaneMatchesChains(
+    Types.LaneConfig memory lane
+  ) internal view {
+    requireEndpointSelectorMatchesChain(lane.name, lane.source, "source");
+    requireEndpointSelectorMatchesChain(lane.name, lane.dest, "dest");
+  }
+
+  /// @notice True when the chain file of `endpoint.aliasName` exists and carries
+  ///         `endpoint.chainSelector`.
+  function endpointMatchesChain(
+    Types.LaneEndpoint memory endpoint
+  ) internal view returns (bool) {
+    string memory path = chainPath(endpoint.aliasName);
+    return vm.exists(path) && readChainByPath(path).chainSelector == endpoint.chainSelector;
+  }
+
+  /// @notice Reverts unless `endpoint.chainSelector` equals the chainSelector in the chain
+  ///         file of `endpoint.aliasName`. Reverts too when that chain file is missing.
+  /// @param laneName The lane the endpoint belongs to, named in the revert.
+  /// @param side     "source" or "dest", named in the revert.
+  function requireEndpointSelectorMatchesChain(
+    string memory laneName,
+    Types.LaneEndpoint memory endpoint,
+    string memory side
+  ) internal view {
+    string memory path = chainPath(endpoint.aliasName);
+    require(vm.exists(path), string.concat("ConfigLib: lane ", laneName, " ", side, " has no chain config at ", path));
+    require(
+      readChainByPath(path).chainSelector == endpoint.chainSelector,
+      string.concat(
+        "ConfigLib: lane ",
+        laneName,
+        " ",
+        side,
+        " chainSelector does not match ",
+        path,
+        " - the chain file is API-synced; fix the lane"
+      )
+    );
   }
 
   /// @notice True when two lanes describe the same direction: the same aliases at both
@@ -406,9 +465,9 @@ library ConfigLib {
     return _pairCommittees(readLanes());
   }
 
-  /// @notice `readLaneCommittees` over `readLanesAllowingDuplicates`. For DriftCheck only.
-  function readLaneCommitteesAllowingDuplicates() internal view returns (Types.LaneCommittee[] memory) {
-    return _pairCommittees(readLanesAllowingDuplicates());
+  /// @notice `readLaneCommittees` over `readLanesUnchecked`. For DriftCheck only.
+  function readLaneCommitteesUnchecked() internal view returns (Types.LaneCommittee[] memory) {
+    return _pairCommittees(readLanesUnchecked());
   }
 
   function _pairCommittees(

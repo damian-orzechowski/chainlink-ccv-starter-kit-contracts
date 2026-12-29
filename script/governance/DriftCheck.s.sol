@@ -89,14 +89,17 @@ contract DriftCheck is Script {
     Types.ChainConfig memory chainConfig = ConfigLib.readChain(chainAlias);
     Types.Deployment memory deployment = ConfigLib.readDeployment(chainAlias);
     Types.OperatorConfig memory operator = ConfigLib.readOperator(chainAlias);
-    Types.LaneCommittee[] memory lanes = ConfigLib.readLaneCommitteesAllowingDuplicates();
+    Types.LaneCommittee[] memory lanes = ConfigLib.readLaneCommitteesUnchecked();
 
     console2.log("[DriftCheck] chain:", chainAlias);
     console2.log("  lanes considered:", lanes.length);
 
     uint256 drift = checkAll(deployment, chainConfig, operator, lanes);
+    drift += checkLaneSelectors(operator, lanes);
     // A no-op unless the record holds a BpsFeeCommitteeVerifier.
-    drift += checkBpsFees(deployment, BpsConfigLib.readLaneBpsFees(), BpsConfigLib.readVerifierPolicies(chainAlias));
+    drift += checkBpsFees(
+      deployment, BpsConfigLib.readLaneBpsFeesUnchecked(), BpsConfigLib.readVerifierPolicies(chainAlias)
+    );
     // A no-op unless the record holds price adapters.
     drift += checkPriceAdapters(deployment);
 
@@ -147,6 +150,40 @@ contract DriftCheck is Script {
         ++drift;
       }
     }
+  }
+
+  /// @notice Each end of a lane touching this chain whose selector is not the selector in
+  ///         the chain file its alias names, or whose chain file is missing.
+  function checkLaneSelectors(
+    Types.OperatorConfig memory operator,
+    Types.LaneCommittee[] memory lanes
+  ) public view returns (uint256 drift) {
+    for (uint256 i = 0; i < lanes.length; ++i) {
+      Types.LaneConfig memory lane = lanes[i].lane;
+      if (!_touches(lane, operator.aliasName)) continue;
+      drift += _diffLaneEndpoint(lane.name, lane.source, "source");
+      drift += _diffLaneEndpoint(lane.name, lane.dest, "dest");
+    }
+  }
+
+  function _diffLaneEndpoint(
+    string memory laneName,
+    Types.LaneEndpoint memory endpoint,
+    string memory side
+  ) private view returns (uint256) {
+    if (ConfigLib.endpointMatchesChain(endpoint)) return 0;
+    console2.log(
+      string.concat(
+        "DRIFT_DETECTED lane ",
+        laneName,
+        " ",
+        side,
+        " chainSelector does not match ",
+        ConfigLib.chainPath(endpoint.aliasName),
+        " (or the file is missing) - fix the lane; every configure script refuses to run until then"
+      )
+    );
+    return 1;
   }
 
   function _touches(

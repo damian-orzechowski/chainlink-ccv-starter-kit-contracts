@@ -1,0 +1,9 @@
+{
+  "alias": "zz-scratch-lane-dest",
+  "chainId": 0,
+  "chainSelector": "1002",
+  "router": "0x0000000000000000000000000000000000000000",
+  "rmn": "0x0000000000000000000000000000000000000000",
+  "feeTokens": [],
+  "explorerAddressPath": ""
+}

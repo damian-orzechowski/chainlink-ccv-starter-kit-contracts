@@ -1,0 +1,22 @@
+{
+  "name": "zz-scratch-lane-selector-mismatch",
+  "source": {
+    "alias": "zz-scratch-lane-src",
+    "chainSelector": "1001"
+  },
+  "dest": {
+    "alias": "zz-scratch-lane-dest",
+    "chainSelector": "9999"
+  },
+  "versionTag": "0x00010001",
+  "remoteChainConfig": {
+    "router": "0x0000000000000000000000000000000000000000",
+    "feeUSDCents": 0,
+    "gasForVerification": 200000,
+    "payloadSizeBytes": 0
+  },
+  "allowlist": {
+    "allowlistEnabled": false,
+    "allowedSenders": []
+  }
+}

@@ -302,6 +302,29 @@ contract LaneParityCheckTest is CommitteeVerifierSetup {
   }
 
   // ===========================================================================
+  //  lane selector vs chain file, from disk
+  //  (committed fixture config/operator/lanes/zz-scratch-lane-selector-mismatch.json:
+  //   its dest selector is not the one in config/chains/zz-scratch-lane-dest.json)
+  // ===========================================================================
+
+  string internal constant MISMATCHED_LANE = "zz-scratch-lane-selector-mismatch";
+
+  function test_runConfig_selectorMismatchIsAMismatch() public {
+    vm.expectRevert(abi.encodeWithSelector(LaneParityCheck.ParityMismatch.selector, 1));
+    script.runConfig(MISMATCHED_LANE);
+  }
+
+  function test_runSource_selectorMismatchIsAMismatch() public {
+    vm.expectRevert(abi.encodeWithSelector(LaneParityCheck.ParityMismatch.selector, 1));
+    script.runSource(MISMATCHED_LANE);
+  }
+
+  function test_runDest_selectorMismatchIsAMismatch() public {
+    vm.expectRevert(abi.encodeWithSelector(LaneParityCheck.ParityMismatch.selector, 1));
+    script.runDest(MISMATCHED_LANE);
+  }
+
+  // ===========================================================================
   //  fixtures
   // ===========================================================================
 

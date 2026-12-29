@@ -34,7 +34,7 @@ contract LaneParityCheck is Script {
   function runConfig(
     string calldata laneName
   ) external view {
-    Types.LaneConfig memory lane = ConfigLib.readLane(laneName);
+    Types.LaneConfig memory lane = ConfigLib.readLaneUnchecked(laneName);
     _header(lane, "config", "files only: selectors, tag recorded on both chains, recorded salt + resolver identical");
     uint256 mismatches =
       checkLaneConfig(lane, ConfigLib.readChain(lane.source.aliasName), ConfigLib.readChain(lane.dest.aliasName));
@@ -57,11 +57,12 @@ contract LaneParityCheck is Script {
   function runSource(
     string calldata laneName
   ) external view {
-    Types.LaneConfig memory lane = ConfigLib.readLane(laneName);
+    Types.LaneConfig memory lane = ConfigLib.readLaneUnchecked(laneName);
+    _header(lane, "source", "on the source chain: outbound implementation + remote chain config for the dest selector");
+    _requireSelectorsMatchChains(lane, "source");
     // The resolver sits at the same address on every chain, so the code checks below
     // cannot catch a swapped RPC — only the connected chainid can.
     ConfigLib.assertChain(lane.source.aliasName);
-    _header(lane, "source", "on the source chain: outbound implementation + remote chain config for the dest selector");
     _finish(lane, "source", checkSourceSide(lane, ConfigLib.readDeployment(lane.source.aliasName)));
   }
 
@@ -71,9 +72,10 @@ contract LaneParityCheck is Script {
   function runDest(
     string calldata laneName
   ) external view {
-    Types.LaneConfig memory lane = ConfigLib.readLane(laneName);
-    ConfigLib.assertChain(lane.dest.aliasName);
+    Types.LaneConfig memory lane = ConfigLib.readLaneUnchecked(laneName);
     _header(lane, "dest", "on the dest chain: inbound implementation for the lane tag, verifier tag, signer set");
+    _requireSelectorsMatchChains(lane, "dest");
+    ConfigLib.assertChain(lane.dest.aliasName);
     Types.LaneCommittee memory entry = Types.LaneCommittee({lane: lane, committee: ConfigLib.committeeFor(lane)});
     _finish(lane, "dest", checkDestSide(entry, lane.versionTag, ConfigLib.readDeployment(lane.dest.aliasName)));
   }
@@ -87,6 +89,17 @@ contract LaneParityCheck is Script {
     console2.log(string.concat("  leg: ", leg, " - ", legDetail));
     console2.log("  source:", lane.source.aliasName);
     console2.log("  dest:  ", lane.dest.aliasName);
+  }
+
+  /// @notice Ends the leg as a mismatch when a lane selector is not its chain file's, so
+  ///         no on-chain value is read under the wrong key.
+  function _requireSelectorsMatchChains(
+    Types.LaneConfig memory lane,
+    string memory leg
+  ) private view {
+    uint256 mismatches =
+      checkLaneSelectors(lane, ConfigLib.readChain(lane.source.aliasName), ConfigLib.readChain(lane.dest.aliasName));
+    if (mismatches > 0) _finish(lane, leg, mismatches);
   }
 
   function _finish(
@@ -125,11 +138,7 @@ contract LaneParityCheck is Script {
     Types.ChainConfig memory sourceChain,
     Types.ChainConfig memory destChain
   ) public pure returns (uint256 mismatches) {
-    // A stale selector registers the outbound implementation under a key no message arrives with.
-    mismatches += _diffUint(
-      "source selector: lane vs chain config", sourceChain.chainSelector, lane.source.chainSelector
-    );
-    mismatches += _diffUint("dest selector: lane vs chain config", destChain.chainSelector, lane.dest.chainSelector);
+    mismatches += checkLaneSelectors(lane, sourceChain, destChain);
 
     // BaseVerifier reverts DestGasCannotBeZero regardless of the router value.
     if (lane.remote.gasForVerification == 0) mismatches += _report("lane gasForVerification is zero");
@@ -174,6 +183,19 @@ contract LaneParityCheck is Script {
     }
     if (sourceDeployment.resolver == address(0)) mismatches += _report("source resolver not recorded");
     if (destDeployment.resolver == address(0)) mismatches += _report("dest resolver not recorded");
+  }
+
+  /// @notice Each lane selector against its chain config's.
+  function checkLaneSelectors(
+    Types.LaneConfig memory lane,
+    Types.ChainConfig memory sourceChain,
+    Types.ChainConfig memory destChain
+  ) public pure returns (uint256 mismatches) {
+    // A stale selector registers the outbound implementation under a key no message arrives with.
+    mismatches += _diffUint(
+      "source selector: lane vs chain config", sourceChain.chainSelector, lane.source.chainSelector
+    );
+    mismatches += _diffUint("dest selector: lane vs chain config", destChain.chainSelector, lane.dest.chainSelector);
   }
 
   // ===========================================================================
