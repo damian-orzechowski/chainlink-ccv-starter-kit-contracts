@@ -5,7 +5,7 @@
 
 .PHONY: help install install-forge build build-dev clean \
         check-forge seed-operator-config \
-        test sync-selftest verify-selftest fmt fmt-check lint lint-sh lint-typos \
+        test sync-selftest verify-selftest governance-selftest fmt fmt-check lint lint-sh lint-typos \
         bootstrap-factory deploy-resolver deploy-batch-precondition deploy-verifier deploy-bps-verifier deploy-price-adapter verify \
         apply-remote-config pause-lane apply-allowlists apply-signature-configs \
         set-dynamic-config set-finality-config update-storage-locations apply-bps-config remove-price-adapter \
@@ -136,6 +136,9 @@ sync-selftest:    ## offline tests for the config-sync write/override semantics
 
 verify-selftest:  ## offline tests for how verify.sh reads the deployment record
 	./script/deploy/verify-selftest.sh
+
+governance-selftest: ## offline tests for the exit codes of the drift and parity wrappers
+	./script/governance/selftest.sh
 
 clean:            ## forge clean
 	forge clean
@@ -303,7 +306,7 @@ snapshot:         ## write live roles + verifier settings to out/governance/ (re
 	@forge script script/governance/SnapshotOperator.s.sol \
 		--sig "run(string)" $(call shell-quote,$(CHAIN)) --rpc-url $(call shell-quote,$(RPC_URL))
 
-drift:            ## CI-schedulable; exit 0 clean / 1 drift / 2 rpc-unavailable | caller=any | mode=n/a
+drift:            ## CI-schedulable; drift-check.sh exits 0 clean / 1 drift / 2 rpc-unavailable, make exits 2 on any failure | caller=any | mode=n/a
 	@test -n $(call shell-quote,$(CHAIN))   || { echo "CHAIN is required, e.g. make drift CHAIN=sepolia";              exit 2; }
 	@test -n $(call shell-quote,$(RPC_URL)) || { echo "RPC_URL is empty (is the chain's *_RPC_URL exported?)";        exit 2; }
 	@./script/governance/drift-check.sh $(call shell-quote,$(CHAIN)) $(call shell-quote,$(RPC_URL))
@@ -322,9 +325,9 @@ validate-config:  ## parse every config/ file + cross-checks (lanes vs chains, o
 
 parity-config:    ## LANE=<name>; config-vs-config only — no RPC | caller=any | mode=n/a
 	@test -n $(call shell-quote,$(LANE)) || { echo "LANE is required, e.g. make parity-config LANE=sepolia-to-base_sepolia"; exit 2; }
-	forge script script/governance/LaneParityCheck.s.sol --sig "runConfig(string)" $(call shell-quote,$(LANE))
+	forge script script/governance/LaneParityCheck.s.sol --tc LaneParityCheck --sig "runConfig(string)" $(call shell-quote,$(LANE))
 
-parity:           ## LANE=<name> SOURCE_RPC=.. DEST_RPC=..; all three legs, worst-of exit | caller=any | mode=n/a
+parity:           ## LANE=<name> SOURCE_RPC=.. DEST_RPC=..; all three legs; lane-parity-check.sh exits 0 clean / 1 mismatch / 2 rpc-unavailable, make exits 2 on any failure | caller=any | mode=n/a
 	@test -n $(call shell-quote,$(LANE))       || { echo "LANE is required, e.g. make parity LANE=sepolia-to-base_sepolia"; exit 2; }
 	@test -n $(call shell-quote,$(SOURCE_RPC)) || { echo "SOURCE_RPC is empty (export the source chain's RPC)";          exit 2; }
 	@test -n $(call shell-quote,$(DEST_RPC))   || { echo "DEST_RPC is empty (export the dest chain's RPC)";              exit 2; }

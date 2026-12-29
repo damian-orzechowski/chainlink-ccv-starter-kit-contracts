@@ -13,6 +13,13 @@ The `1` / `2` split is load-bearing: the Solidity scripts log a `DRIFT_DETECTED`
 on real findings, and the wrappers grep for it — a revert *without* the marker (wrong
 RPC, missing deployment record) reports `2`, never a false `1`.
 
+A run that reaches its end logs `CHECK_COMPLETE mismatches=<n>` as its last line, and the
+wrappers read that too: `0` needs a finished run with no finding. Inside a run, a check
+that reverts (a recorded address holding another kind of contract) is logged as one
+finding and the checks after it still run. A run that logged a finding and then stopped
+before its end still reports `1`, and the wrapper's last line says `INCOMPLETE`.
+`./script/governance/selftest.sh` (`make governance-selftest`) tests this mapping offline.
+
 ## `drift-check.sh` — one chain vs its own config
 
 ```bash
@@ -26,6 +33,7 @@ locations, finality config, resolver implementations, per-lane remote config, an
 recorded verifier's deploy-time `rmn` against the chain config (no RPC needed for that
 one). Needs an RPC. Direction-aware: a chain that is only ever a lane *source* will not have its signer
 sets checked (those live on the destination).
+Loads only the lane files that name the chain as source or destination, by alias or by chain selector.
 
 ## `lane-parity-check.sh` — the two chains of one lane vs each other
 
@@ -33,7 +41,7 @@ sets checked (those live on the destination).
 ./script/governance/lane-parity-check.sh <laneName> <sourceRpcUrl> <destRpcUrl>
 ```
 
-Wraps `LaneParityCheck.s.sol` and runs its three legs, aggregating worst-of:
+Wraps `LaneParityCheck.s.sol` and runs its three legs; a mismatch in any leg is `1`, else a leg that did not finish is `2`:
 
 1. `runConfig` — config vs config, no RPC: selector agreement, `versionTag` recorded on
    both chains, recorded resolver salts and addresses identical.

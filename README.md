@@ -80,6 +80,7 @@ chapter that explains it in depth.
 ```bash
 make test          # hermetic; no RPC; seeds config/operator.json if absent
 make sync-selftest   # offline config-sync selftest
+make governance-selftest   # offline drift/parity wrapper selftest
 make drift CHAIN=sepolia RPC_URL=$SEPOLIA_RPC_URL
 ```
 

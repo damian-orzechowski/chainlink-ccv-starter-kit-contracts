@@ -62,10 +62,13 @@ library BpsConfigLib {
     return readLaneBpsFeesByPaths(ConfigLib.listLanes());
   }
 
-  /// @notice `readLaneBpsFees` without the chain-file and same-direction checks. For
-  ///         DriftCheck, which reports both as drift.
-  function readLaneBpsFeesUnchecked() internal view returns (LaneBpsFee[] memory fees) {
-    string[] memory paths = ConfigLib.listLanes();
+  /// @notice The bps fee policies of the lanes that name `aliasName` as their source or
+  ///         dest, by alias or by chain selector, without the chain-file and same-direction
+  ///         checks. For DriftCheck, which reports both as drift.
+  function readLaneBpsFeesForChain(
+    string memory aliasName
+  ) internal view returns (LaneBpsFee[] memory fees) {
+    string[] memory paths = ConfigLib.listLanesForChain(aliasName);
     fees = new LaneBpsFee[](paths.length);
     for (uint256 i = 0; i < paths.length; ++i) {
       fees[i] = readLaneBpsFeeByPath(paths[i]);
