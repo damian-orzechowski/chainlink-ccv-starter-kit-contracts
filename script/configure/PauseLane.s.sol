@@ -75,6 +75,15 @@ contract PauseLane is BaseScript {
     ROUTED, // default: the routed verifier, plus the declared one when it has the same owner
     DECLARED // only the declared verifier, in its own batch
   }
+  
+  /// @dev A pause batch is not pinned (see BaseScript, stale batches). Pinned, any change to
+  ///      the lane between building and executing it, such as an allowlist edit, would make
+  ///      the pause revert mid-incident, and it would wait on a BatchPrecondition deploy. A
+  ///      late copy fails safe: it zeroes the router again, and the other fields it restores
+  ///      do nothing while the router is zero and are rewritten from the lane config on resume.
+  function _pinsRemoteChainConfig() internal pure override returns (bool) {
+    return false;
+  }
 
   function run(
     string calldata laneName

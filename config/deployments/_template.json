@@ -15,5 +15,9 @@
     "encodedArgs": "0x"
   },
   "verifiers": [],
-  "priceAdapters": []
+  "priceAdapters": [],
+  "batchPrecondition": {
+    "address": "0x0000000000000000000000000000000000000000",
+    "salt": "0x0000000000000000000000000000000000000000000000000000000000000000"
+  }
 }

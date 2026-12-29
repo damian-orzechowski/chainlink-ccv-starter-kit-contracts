@@ -24,7 +24,7 @@
 #
 #  Usage (default verifies everything recorded; --only selects one target):
 #    script/deploy/verify.sh <chainAlias> [--dry-run]
-#    script/deploy/verify.sh <chainAlias> --only factory|resolver|verifiers
+#    script/deploy/verify.sh <chainAlias> --only factory|resolver|batch-precondition|verifiers
 #    script/deploy/verify.sh <chainAlias> --only verifier:0x00010001   # one verifier by tag
 #    script/deploy/verify.sh <chainAlias> --only adapters               # every price adapter
 #    script/deploy/verify.sh <chainAlias> --only adapter:<token>        # one adapter by token
@@ -51,7 +51,7 @@ done
 
 cd "$(dirname "$0")/../.." || exit 2
 
-USAGE="usage: verify.sh <chainAlias> [--dry-run] [--only factory|resolver|verifiers|verifier:<tag>|adapters|adapter:<token>]"
+USAGE="usage: verify.sh <chainAlias> [--dry-run] [--only factory|resolver|batch-precondition|verifiers|verifier:<tag>|adapters|adapter:<token>]"
 
 # Every bad-input path exits 2 (the documented code), so none of them may be left to
 # `set -u` — bash reports those itself and exits 1.
@@ -71,7 +71,7 @@ while [ $# -gt 0 ]; do
             # below, so `--only ''` would verify everything — the opposite of --only.
             ONLY="${2:-}"
             if [ -z "$ONLY" ]; then
-                echo "[verify] --only needs a target: factory|resolver|verifiers|verifier:<4-byte tag>|adapters|adapter:<token>" >&2
+                echo "[verify] --only needs a target: factory|resolver|batch-precondition|verifiers|verifier:<4-byte tag>|adapters|adapter:<token>" >&2
                 exit 2
             fi
             shift 2
@@ -83,13 +83,13 @@ done
 ONLY_TAG=""
 ONLY_TOKEN=""
 case "$ONLY" in
-    "" | factory | resolver | verifiers | adapters) : ;;
+    "" | factory | resolver | batch-precondition | verifiers | adapters) : ;;
     verifier:0x????????) ONLY_TAG="${ONLY#verifier:}" ;;
     # Lowercased: the record holds checksummed addresses, the caller may not.
     adapter:0x????????????????????????????????????????) ONLY_TOKEN="$(printf '%s' "${ONLY#adapter:}" | tr '[:upper:]' '[:lower:]')" ;;
     *)
         echo "[verify] unknown --only target: $ONLY" >&2
-        echo "         expected factory|resolver|verifiers|verifier:<4-byte tag>|adapters|adapter:<token address>" >&2
+        echo "         expected factory|resolver|batch-precondition|verifiers|verifier:<4-byte tag>|adapters|adapter:<token address>" >&2
         exit 2
         ;;
 esac
@@ -125,6 +125,7 @@ ZERO="0x0000000000000000000000000000000000000000"
 
 FACTORY_SRC="node_modules/@chainlink/contracts-ccip/contracts/CREATE2Factory.sol:CREATE2Factory"
 RESOLVER_SRC="node_modules/@chainlink/contracts-ccip/contracts/ccvs/VersionedVerifierResolver.sol:VersionedVerifierResolver"
+BATCH_PRECONDITION_SRC="src/safe/BatchPrecondition.sol:BatchPrecondition"
 # A verifier entry's recorded "contract" -> the source forge verifies it against.
 verifier_src() {
     case "$1" in
@@ -233,6 +234,11 @@ fi
 
 if [ -z "$ONLY" ] || [ "$ONLY" = "resolver" ]; then
     verify_one resolver "$RESOLVER_SRC" "$(jq -r '.resolver.address // empty' "$DEPLOY_FILE")" "-" || rc=1
+fi
+
+# Absent from records written before it existed: jq yields empty, which verify_one skips.
+if [ -z "$ONLY" ] || [ "$ONLY" = "batch-precondition" ]; then
+    verify_one batch-precondition "$BATCH_PRECONDITION_SRC" "$(jq -r '.batchPrecondition.address // empty' "$DEPLOY_FILE")" "-" || rc=1
 fi
 
 if [ -z "$ONLY" ] || [ "$ONLY" = "factory" ]; then
