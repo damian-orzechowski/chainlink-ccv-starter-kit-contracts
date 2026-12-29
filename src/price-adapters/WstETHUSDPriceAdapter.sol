@@ -4,6 +4,7 @@ pragma solidity ^0.8.26;
 import {IPriceAdapter} from "./IPriceAdapter.sol";
 import {PriceFeedLib} from "./PriceFeedLib.sol";
 import {AggregatorV3Interface} from "@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
+import {Math} from "@openzeppelin/contracts@5.3.0/utils/math/Math.sol";
 
 interface IERC20Decimals {
   function decimals() external view returns (uint8);
@@ -34,7 +35,7 @@ contract WstETHUSDPriceAdapter is IPriceAdapter {
   uint256 public immutable MAX_STALENESS; // seconds
 
   /// @param wstETH        the wstETH token this adapter prices (must be 18-decimal).
-  /// @param usdFeed       Chainlink wstETH/USD aggregator.
+  /// @param usdFeed       Chainlink wstETH/USD aggregator, at most 18 decimals.
   /// @param maxStaleness  max age (seconds) accepted for the feed's round.
   constructor(
     address wstETH,
@@ -48,7 +49,7 @@ contract WstETHUSDPriceAdapter is IPriceAdapter {
     uint8 dec = IERC20Decimals(wstETH).decimals();
     if (dec != TOKEN_DECIMALS) revert UnexpectedTokenDecimals(TOKEN_DECIMALS, dec);
     USD_FEED = AggregatorV3Interface(usdFeed);
-    USD_FEED_DECIMALS = AggregatorV3Interface(usdFeed).decimals();
+    USD_FEED_DECIMALS = AggregatorV3Interface(usdFeed).readDecimals();
     MAX_STALENESS = maxStaleness;
   }
 
@@ -58,7 +59,7 @@ contract WstETHUSDPriceAdapter is IPriceAdapter {
   ) external view virtual returns (uint256) {
     // wstETH -> USD cents: amount/1e18 * usdPrice/10^dec * 100
     uint256 usdPrice = USD_FEED.readFresh(MAX_STALENESS);
-    return (amount * usdPrice * CENTS_PER_USD) / (WAD * (10 ** USD_FEED_DECIMALS));
+    return Math.mulDiv(amount, usdPrice * CENTS_PER_USD, WAD * (10 ** USD_FEED_DECIMALS));
   }
 
   /// @inheritdoc IPriceAdapter

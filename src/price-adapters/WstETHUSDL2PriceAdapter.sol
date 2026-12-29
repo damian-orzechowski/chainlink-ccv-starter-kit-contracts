@@ -4,6 +4,7 @@ pragma solidity ^0.8.26;
 import {IPriceAdapter} from "./IPriceAdapter.sol";
 import {PriceFeedLib} from "./PriceFeedLib.sol";
 import {AggregatorV3Interface} from "@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
+import {Math} from "@openzeppelin/contracts@5.3.0/utils/math/Math.sol";
 
 interface IERC20Decimals {
   function decimals() external view returns (uint8);
@@ -53,12 +54,12 @@ contract WstETHUSDL2PriceAdapter is IPriceAdapter {
   uint256 public immutable GRACE_PERIOD; // seconds to wait after sequencer recovery; 0 when there is no feed
 
   /// @param wstETH            the wstETH token this adapter prices (must be 18-decimal).
-  /// @param rateFeed          Chainlink wstETH/ETH feed (ETH per wstETH).
-  /// @param usdFeed           Chainlink ETH/USD feed.
+  /// @param rateFeed          Chainlink wstETH/ETH feed (ETH per wstETH), at most 18 decimals.
+  /// @param usdFeed           Chainlink ETH/USD feed, at most 18 decimals.
   /// @param rateMaxStaleness  max age (seconds) for the wstETH/ETH feed's round.
   /// @param usdMaxStaleness   max age (seconds) for the ETH/USD feed's round.
-  /// @param sequencerUptimeFeed  Chainlink L2 Sequencer Uptime Feed for this L2, or
-  ///                          address(0) to price without a sequencer check.
+  /// @param sequencerUptimeFeed  Chainlink L2 Sequencer Uptime Feed for this L2 (0 decimals,
+  ///                          answer 0 or 1), or address(0) to price without a sequencer check.
   /// @param gracePeriod       seconds to wait after sequencer recovery before trusting
   ///                          prices; must be 0 when `sequencerUptimeFeed` is address(0).
   constructor(
@@ -79,16 +80,17 @@ contract WstETHUSDL2PriceAdapter is IPriceAdapter {
       if (gracePeriod != 0) revert GracePeriodWithoutSequencerFeed(gracePeriod);
     } else {
       PriceFeedLib.requireValidGracePeriod(gracePeriod);
+      PriceFeedLib.requireValidSequencerFeed(AggregatorV3Interface(sequencerUptimeFeed));
     }
     TOKEN = wstETH;
     // The math assumes an 18-decimal token
     uint8 dec = IERC20Decimals(wstETH).decimals();
     if (dec != TOKEN_DECIMALS) revert UnexpectedTokenDecimals(TOKEN_DECIMALS, dec);
     RATE_FEED = AggregatorV3Interface(rateFeed);
-    RATE_FEED_DECIMALS = AggregatorV3Interface(rateFeed).decimals();
+    RATE_FEED_DECIMALS = AggregatorV3Interface(rateFeed).readDecimals();
     RATE_MAX_STALENESS = rateMaxStaleness;
     USD_FEED = AggregatorV3Interface(usdFeed);
-    USD_FEED_DECIMALS = AggregatorV3Interface(usdFeed).decimals();
+    USD_FEED_DECIMALS = AggregatorV3Interface(usdFeed).readDecimals();
     USD_MAX_STALENESS = usdMaxStaleness;
     SEQUENCER_UPTIME_FEED = AggregatorV3Interface(sequencerUptimeFeed);
     GRACE_PERIOD = gracePeriod;
@@ -104,10 +106,11 @@ contract WstETHUSDL2PriceAdapter is IPriceAdapter {
       PriceFeedLib.requireSequencerUp(SEQUENCER_UPTIME_FEED, GRACE_PERIOD);
     }
     // wstETH -> ETH: amount * rate / 10^rateDecimals; ETH -> USD cents: eth/1e18 * usdPrice/10^usdDec * 100.
-    // One division at the end, so no intermediate rounding (amounts below ~1e45 cannot overflow).
+    // One full-precision division at the end, so no intermediate rounding.
     uint256 rate = RATE_FEED.readFresh(RATE_MAX_STALENESS);
     uint256 usdPrice = USD_FEED.readFresh(USD_MAX_STALENESS);
-    return (amount * rate * usdPrice * CENTS_PER_USD) / ((10 ** RATE_FEED_DECIMALS) * WAD * (10 ** USD_FEED_DECIMALS));
+    uint256 scale = (10 ** RATE_FEED_DECIMALS) * WAD * (10 ** USD_FEED_DECIMALS);
+    return Math.mulDiv(amount, rate * usdPrice * CENTS_PER_USD, scale);
   }
 
   /// @inheritdoc IPriceAdapter
