@@ -588,6 +588,26 @@ library ConfigLib {
     _requireNoDuplicates(lane.allowlist.allowedSenders, ".allowlist.allowedSenders", path);
   }
 
+  /// @notice Why `lane`'s router is not its source chain's router, or "" when it is. An
+  ///         explicit zero (a paused lane) is never an error.
+  function laneRouterError(
+    Types.LaneConfig memory lane,
+    Types.ChainConfig memory sourceChain
+  ) internal pure returns (string memory) {
+    if (lane.remote.router == address(0) || lane.remote.router == sourceChain.router) return "";
+    return string.concat(
+      "lane ",
+      lane.name,
+      " router ",
+      vm.toString(lane.remote.router),
+      " is not the router in ",
+      chainPath(lane.source.aliasName),
+      " (",
+      vm.toString(sourceChain.router),
+      ") - delete remoteChainConfig.router to inherit it, or set it to 0x0 to pause the lane"
+    );
+  }
+
   // --------------------------------------------------------------------------
   //  operator (per chain)
   // --------------------------------------------------------------------------

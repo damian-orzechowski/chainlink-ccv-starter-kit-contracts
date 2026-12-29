@@ -80,8 +80,8 @@ put until a later [handover](handover.md).)
 # every config file parses + lanes agree with chains, the operator files and the tag catalog
 make validate-config
 
-# per lane: selectors vs chain configs, salt identical, gasForVerification non-zero
-#   (pre-deploy it notes the missing deployment records and skips those comparisons)
+# per lane: selectors and router vs chain configs, salt identical, gasForVerification non-zero
+#   (pre-deploy it notes the missing deployment records and skips those comparisons; a record on one chain only fails)
 make parity-config LANE=sepolia-to-base_sepolia
 make parity-config LANE=base_sepolia-to-sepolia
 

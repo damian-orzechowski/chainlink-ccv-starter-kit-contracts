@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
+import {BpsFeeConfig} from "../../src/bps/BpsFeeConfig.sol";
+import {BpsConfigLib} from "../../src/lib/BpsConfigLib.sol";
 import {CheckLib} from "../../src/lib/CheckLib.sol";
 import {ConfigLib} from "../../src/lib/ConfigLib.sol";
 import {Types} from "../../src/lib/Types.sol";
+import {DriftChecks} from "./DriftCheck.s.sol";
 import {CommitteeVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/CommitteeVerifier.sol";
 import {VersionedVerifierResolver} from "@chainlink/contracts-ccip/contracts/ccvs/VersionedVerifierResolver.sol";
-import {BaseVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/components/BaseVerifier.sol";
 import {Script} from "forge-std/Script.sol";
 import {console2} from "forge-std/console2.sol";
 
@@ -20,6 +22,9 @@ import {console2} from "forge-std/console2.sol";
 /// @dev `remoteChainConfig` is keyed by DEST selector and lives on the SOURCE chain. The
 ///      signer set is declared in the SOURCE chain's operator config and applied on the
 ///      DEST chain, keyed by the source selector.
+/// @dev The source leg's per-lane verifier state (remote chain config, allowlist, bps
+///      settings) is compared by `DriftChecks`' own `checkLanes` and `checkBpsFees`, run
+///      on an instance `LaneParityChecks` deploys and scoped to the lane.
 /// @dev Emits the same `DRIFT_DETECTED` marker as `DriftCheck` and ends each leg with the
 ///      same `CHECK_COMPLETE mismatches=<n>` line, so one wrapper shape covers both. The
 ///      checks live in `LaneParityChecks`; the source and dest legs run theirs on a
@@ -34,6 +39,13 @@ import {console2} from "forge-std/console2.sol";
 ///   forge script script/governance/LaneParityCheck.s.sol --tc LaneParityCheck --sig "runDest(string)"   <lane> --rpc-url $DEST_RPC
 ///   script/governance/lane-parity-check.sh <lane> $SOURCE_RPC $DEST_RPC
 contract LaneParityChecks is Script {
+  DriftChecks private immutable i_driftChecks;
+
+  constructor() {
+    i_driftChecks = new DriftChecks();
+    vm.allowCheatcodes(address(i_driftChecks));
+  }
+
   // ===========================================================================
   //  TIER 1 — config vs config. No RPC. Runs anywhere.
   // ===========================================================================
@@ -67,6 +79,32 @@ contract LaneParityChecks is Script {
     if (lane.remote.router == address(0)) {
       console2.log("  NOTE lane router is zero: outbound is PAUSED for this lane (not a mismatch)");
     }
+    string memory routerError = ConfigLib.laneRouterError(lane, sourceChain);
+    if (bytes(routerError).length != 0) mismatches += _report(routerError);
+  }
+
+  /// @notice The record half as `runConfig` applies it. No record on either chain is the
+  ///         pre-deploy state: a NOTE, and nothing is compared. A record on one chain only
+  ///         is a mismatch, and the recorded side is still checked for this lane.
+  function checkDeploymentRecords(
+    Types.LaneConfig memory lane,
+    Types.Deployment memory sourceDeployment,
+    Types.Deployment memory destDeployment,
+    bool sourceRecorded,
+    bool destRecorded
+  ) public pure returns (uint256 mismatches) {
+    if (sourceRecorded && destRecorded) return checkRecordedDeployments(lane, sourceDeployment, destDeployment);
+    if (!sourceRecorded && !destRecorded) {
+      console2.log("  NOTE no deployment record on either chain (pre-deploy): record checks skipped");
+      return 0;
+    }
+    if (sourceRecorded) {
+      mismatches += _reportUnrecorded(lane.dest.aliasName, "dest", "source");
+      mismatches += _checkRecordedSide(lane, sourceDeployment, "source");
+    } else {
+      mismatches += _reportUnrecorded(lane.source.aliasName, "source", "dest");
+      mismatches += _checkRecordedSide(lane, destDeployment, "dest");
+    }
   }
 
   /// @notice The record half: what deploy wrote must cover this lane on both sides.
@@ -91,18 +129,42 @@ contract LaneParityChecks is Script {
     // The lane's verifier must be deployed on BOTH endpoints: the tag in
     // `verifierResults` originates on the source, and the dest verifier rejects any tag
     // != its own immutable tag — so each side needs a verifier deployed for THIS tag.
-    if (!ConfigLib.hasVerifierTag(sourceDeployment, lane.versionTag)) {
+    mismatches += _checkRecordedSide(lane, sourceDeployment, "source");
+    mismatches += _checkRecordedSide(lane, destDeployment, "dest");
+  }
+
+  /// @dev One side's record covers the lane: a verifier for its tag and a resolver.
+  function _checkRecordedSide(
+    Types.LaneConfig memory lane,
+    Types.Deployment memory deployment,
+    string memory side
+  ) private pure returns (uint256 mismatches) {
+    if (!ConfigLib.hasVerifierTag(deployment, lane.versionTag)) {
       mismatches += _report(
-        string.concat("source records no verifier for lane versionTag ", ConfigLib.tagToString(lane.versionTag))
+        string.concat(side, " records no verifier for lane versionTag ", ConfigLib.tagToString(lane.versionTag))
       );
     }
-    if (!ConfigLib.hasVerifierTag(destDeployment, lane.versionTag)) {
-      mismatches += _report(
-        string.concat("dest records no verifier for lane versionTag ", ConfigLib.tagToString(lane.versionTag))
-      );
-    }
-    if (sourceDeployment.resolver == address(0)) mismatches += _report("source resolver not recorded");
-    if (destDeployment.resolver == address(0)) mismatches += _report("dest resolver not recorded");
+    if (deployment.resolver == address(0)) mismatches += _report(string.concat(side, " resolver not recorded"));
+  }
+
+  function _reportUnrecorded(
+    string memory aliasName,
+    string memory side,
+    string memory otherSide
+  ) private pure returns (uint256) {
+    return _report(
+      string.concat(
+        "no deployment record for ",
+        side,
+        ": ",
+        ConfigLib.deploymentPath(aliasName),
+        " does not exist, but the ",
+        otherSide,
+        " record does - deploy ",
+        aliasName,
+        " or fix the file name"
+      )
+    );
   }
 
   /// @notice Each lane selector against its chain config's.
@@ -123,10 +185,15 @@ contract LaneParityChecks is Script {
   // ===========================================================================
 
   /// @notice Source-side invariants, keyed by DEST selector. All checks target the
-  ///         verifier serving the LANE's versionTag.
+  ///         verifier serving the LANE's versionTag. The verifier's per-lane state is
+  ///         compared by `DriftChecks.checkLanes` (remote chain config, allowlist) and
+  ///         `DriftChecks.checkBpsFees` (fee config, requireAllTokensPriced, price adapters),
+  ///         each given only this lane and this verifier.
   function checkSourceSide(
     Types.LaneConfig memory lane,
-    Types.Deployment memory sourceDeployment
+    Types.Deployment memory sourceDeployment,
+    BpsFeeConfig memory laneFee,
+    BpsConfigLib.VerifierBpsPolicy[] memory policies
   ) public view returns (uint256 mismatches) {
     address verifier = ConfigLib.verifierByTag(sourceDeployment, lane.versionTag);
     _assertReachable(verifier, sourceDeployment.resolver, "source");
@@ -144,19 +211,26 @@ contract LaneParityChecks is Script {
       ++mismatches;
     }
 
-    (
-      BaseVerifier.RemoteChainConfigArgs memory remote,
-      // the other return values are deliberately ignored
-      // forge-lint: disable-next-line(unused-return)
-    ) = CommitteeVerifier(verifier).getRemoteChainConfig(lane.dest.chainSelector);
-    mismatches += _diffAddress("source remoteChainConfig.router", lane.remote.router, address(remote.router));
-    mismatches += _diffUint(
-      "source remoteChainConfig.gasForVerification", lane.remote.gasForVerification, remote.gasForVerification
-    );
-    mismatches += _diffUint("source remoteChainConfig.feeUSDCents", lane.remote.feeUSDCents, remote.feeUSDCents);
-    mismatches += _diffUint(
-      "source remoteChainConfig.payloadSizeBytes", lane.remote.payloadSizeBytes, remote.payloadSizeBytes
-    );
+    Types.OperatorConfig memory source;
+    source.aliasName = lane.source.aliasName;
+    Types.LaneCommittee[] memory lanes = new Types.LaneCommittee[](1);
+    lanes[0].lane = lane;
+    mismatches += i_driftChecks.checkLanes(sourceDeployment, source, lanes);
+
+    Types.Deployment memory scoped;
+    scoped.aliasName = lane.source.aliasName;
+    scoped.verifiers = new Types.VerifierDeployment[](1);
+    scoped.verifiers[0] = _verifierEntry(sourceDeployment, lane.versionTag);
+    scoped.priceAdapters = sourceDeployment.priceAdapters;
+    BpsConfigLib.LaneBpsFee[] memory laneFees = new BpsConfigLib.LaneBpsFee[](1);
+    laneFees[0] = BpsConfigLib.LaneBpsFee({
+      laneName: lane.name,
+      sourceAlias: lane.source.aliasName,
+      destSelector: lane.dest.chainSelector,
+      versionTag: lane.versionTag,
+      fee: laneFee
+    });
+    mismatches += i_driftChecks.checkBpsFees(scoped, laneFees, policies);
   }
 
   /// @notice Destination-side invariants. The signer set is keyed by source selector and
@@ -208,6 +282,15 @@ contract LaneParityChecks is Script {
   ) private view {
     require(verifier.code.length != 0, string.concat("LaneParityCheck: no code at ", side, " verifier (wrong RPC?)"));
     require(resolver.code.length != 0, string.concat("LaneParityCheck: no code at ", side, " resolver (wrong RPC?)"));
+  }
+
+  function _verifierEntry(
+    Types.Deployment memory deployment,
+    bytes4 tag
+  ) private pure returns (Types.VerifierDeployment memory entry) {
+    for (uint256 i = 0; i < deployment.verifiers.length; ++i) {
+      if (deployment.verifiers[i].versionTag == tag) return deployment.verifiers[i];
+    }
   }
 
   function _outboundImplementation(
@@ -313,21 +396,20 @@ contract LaneParityCheck is LaneParityChecks {
     string calldata laneName
   ) external view {
     Types.LaneConfig memory lane = ConfigLib.readLaneUnchecked(laneName);
-    _header(lane, "config", "files only: selectors, tag recorded on both chains, recorded salt + resolver identical");
+    _header(
+      lane,
+      "config",
+      "files only: selectors, lane router, tag recorded on both chains, recorded salt + resolver identical"
+    );
     uint256 mismatches =
       checkLaneConfig(lane, ConfigLib.readChain(lane.source.aliasName), ConfigLib.readChain(lane.dest.aliasName));
-    // A missing deployment record is the legitimate pre-deploy state, not lane drift:
-    // note it and skip the record comparisons so this leg can gate a lane before deploy.
-    bool sourceRecorded = vm.exists(ConfigLib.deploymentPath(lane.source.aliasName));
-    bool destRecorded = vm.exists(ConfigLib.deploymentPath(lane.dest.aliasName));
-    if (sourceRecorded && destRecorded) {
-      mismatches += checkRecordedDeployments(
-        lane, ConfigLib.readDeployment(lane.source.aliasName), ConfigLib.readDeployment(lane.dest.aliasName)
-      );
-    } else {
-      if (!sourceRecorded) console2.log("  NOTE no deployment record for source (pre-deploy): record checks skipped");
-      if (!destRecorded) console2.log("  NOTE no deployment record for dest (pre-deploy): record checks skipped");
-    }
+    mismatches += checkDeploymentRecords(
+      lane,
+      ConfigLib.readDeploymentOrEmpty(lane.source.aliasName),
+      ConfigLib.readDeploymentOrEmpty(lane.dest.aliasName),
+      vm.exists(ConfigLib.deploymentPath(lane.source.aliasName)),
+      vm.exists(ConfigLib.deploymentPath(lane.dest.aliasName))
+    );
     _finish(lane, "config", mismatches);
   }
 
@@ -336,18 +418,26 @@ contract LaneParityCheck is LaneParityChecks {
     string calldata laneName
   ) external {
     Types.LaneConfig memory lane = ConfigLib.readLaneUnchecked(laneName);
-    _header(lane, "source", "on the source chain: outbound implementation + remote chain config for the dest selector");
+    _header(
+      lane,
+      "source",
+      "on the source chain: outbound implementation, remote chain config, allowlist, bps settings for the dest selector"
+    );
     _requireSelectorsMatchChains(lane, "source");
     // The resolver sits at the same address on every chain, so the code checks below
     // cannot catch a swapped RPC — only the connected chainid can.
     ConfigLib.assertChain(lane.source.aliasName);
     Types.Deployment memory deployment = ConfigLib.readDeployment(lane.source.aliasName);
+    BpsFeeConfig memory laneFee = BpsConfigLib.readLaneBpsFeeByPath(ConfigLib.lanePath(laneName)).fee;
+    BpsConfigLib.VerifierBpsPolicy[] memory policies = BpsConfigLib.readVerifierPolicies(lane.source.aliasName);
     LaneParityChecks checks = _deployChecks();
     _finish(
       lane,
       "source",
       CheckLib.tryCheck(
-        address(checks), "source side check", abi.encodeCall(checks.checkSourceSide, (lane, deployment))
+        address(checks),
+        "source side check",
+        abi.encodeCall(checks.checkSourceSide, (lane, deployment, laneFee, policies))
       )
     );
   }
