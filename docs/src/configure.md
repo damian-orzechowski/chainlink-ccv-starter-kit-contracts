@@ -95,8 +95,13 @@ from that source selector until they are removed explicitly. To retire a lane co
 1. On the **source** chain, pause it first: `make pause-lane LANE=<name>` (router = 0).
    The verifier's `remoteChainConfig` cannot be listed on-chain, so neither the scripts nor
    `DriftCheck` will notice it once the file is gone.
-2. Move the lane file out of `config/operator/lanes/`.
-3. On the **destination** chain, revoke the committee by re-running
+2. **Wait for the lane to drain.** Pausing stops new sends only. A message sent before the
+   pause still needs this committee to verify on the destination, including a failed
+   execution that is retried or executed manually later. Before going on, confirm (for
+   example in the CCIP Explorer) that every message sent on the lane has executed
+   successfully on the destination. Nothing in the kit checks this for you.
+3. Move the lane file out of `config/operator/lanes/`.
+4. On the **destination** chain, revoke the committee by re-running
    `apply-signature-configs` with the removal opt-in:
 
    ```bash
@@ -109,12 +114,18 @@ from that source selector until they are removed explicitly. To retire a lane co
    Without the flag the run only prints a `WARN undeclared signature config left LIVE` line
    per selector and stages the upserts alone. The same applies after repinning a lane to a
    new `versionTag`: the old verifier's committee for that source stays live until you run
-   the removal against the old tag.
-4. `make drift CHAIN=<dest>` reports any committee still left behind as
+   the removal against the old tag, again only after the messages it verifies have drained.
+5. `make drift CHAIN=<dest>` reports any committee still left behind as
    `DRIFT_DETECTED verifier <tag> signature config for a source selector no lane declares`.
-5. On the source chain, drift also reports the resolver's outbound entry for the retired
+6. On the source chain, drift also reports the resolver's outbound entry for the retired
    destination as `resolver outbound impl for a dest selector no lane declares`; see
    [Operational notes](operations.md#rotating-a-verifier).
+
+If a message turns up after the revocation, verification fails on the destination, but
+it can still be delivered: move the lane file back, re-run `apply-signature-configs` (no
+removal flag) to restore the committee, and retry the execution. The exception is an
+emergency revocation of a compromised committee: skip the wait, and accept that messages
+still in flight stay undeliverable until a trusted committee is configured for them.
 
 ## What each script configures
 
