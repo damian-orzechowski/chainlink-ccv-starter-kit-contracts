@@ -82,7 +82,7 @@ contract SnapshotOperator is BaseScript {
 
     string memory existing = ConfigLib.operatorPath(chainAlias);
     Types.OperatorConfig memory declared;
-    if (vm.exists(existing)) declared = ConfigLib.readOperatorByPath(existing);
+    if (vm.exists(existing)) declared = ConfigLib.readOperator(chainAlias);
     allowDropReservedBits = vm.envOr("ALLOW_DROP_RESERVED_FINALITY_BITS", false);
 
     Types.OperatorConfig memory operator = snapshot(deployment, declared.priceAdapters);

@@ -5,6 +5,7 @@ import {BpsConfigLib} from "../../src/lib/BpsConfigLib.sol";
 import {ConfigLib} from "../../src/lib/ConfigLib.sol";
 import {Types} from "../../src/lib/Types.sol";
 import {Script} from "forge-std/Script.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {console2} from "forge-std/console2.sol";
 
 /// @title ValidateConfig
@@ -28,6 +29,8 @@ import {console2} from "forge-std/console2.sol";
 ///      scripts, so the parses run through this deployed seam — try/catch on an external
 ///      call keeps the run going and reports every file.
 contract ConfigLoader {
+  Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+
   function loadOperatorFile() external view returns (uint256 tagCount, bytes32 salt) {
     tagCount = ConfigLib.readVersionTags().length;
     salt = ConfigLib.readResolverSalt();
@@ -98,7 +101,10 @@ contract ConfigLoader {
     bytes4 versionTag
   ) external view returns (uint64 chainSelector, bool hasTag, uint8 threshold) {
     chainSelector = ConfigLib.readChainOrEmpty(aliasName).chainSelector;
-    Types.OperatorConfig memory operator = ConfigLib.readOperatorOrEmpty(aliasName);
+    // Read by path: a file that declares another alias still loads here, and _checkOperator reports it.
+    Types.OperatorConfig memory operator;
+    string memory operatorPath = ConfigLib.operatorPath(aliasName);
+    if (vm.exists(operatorPath)) operator = ConfigLib.readOperatorByPath(operatorPath);
     hasTag = ConfigLib.hasVerifierConfigTag(operator, versionTag);
     if (hasTag) threshold = ConfigLib.verifierConfigByTag(operator, versionTag).signatureConfig.threshold;
   }

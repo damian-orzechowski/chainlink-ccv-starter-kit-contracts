@@ -1,0 +1,16 @@
+{
+  "alias": "zz-scratch-alias-match",
+  "verifiers": [],
+  "resolver": {
+    "roles": {
+      "owner": "0x2000000000000000000000000000000000000001",
+      "feeAggregator": "0x2000000000000000000000000000000000000005"
+    }
+  },
+  "factory": {
+    "roles": {
+      "owner": "0x2000000000000000000000000000000000000001",
+      "allowlist": []
+    }
+  }
+}

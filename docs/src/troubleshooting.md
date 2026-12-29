@@ -12,6 +12,7 @@ are always **0** clean, **1** finding, **2** could not run.
 | fresh clone, scripts fail immediately | no operator config yet | seed `config/operator.json`, write operator + lane files from the templates — see [Getting started](getting-started.md#a-fresh-clone-has-no-config) |
 | `forge test` reverts with `ConfigLib: missing config/operator.json` | fresh clone, operator file not seeded | run `make test`, or `make seed-operator-config` then `forge test` |
 | uncataloged tag / unknown versionTag | tag missing from `config/operator.json` | add the tag to the catalog before `DeployVerifier` or lane files |
+| `ConfigLib: <file> declares alias '<other>' (must equal the filename)` | a file under `config/operator/chains/` or `config/deployments/` names another chain in its `alias`, usually after a copy or rename; every script that reads the file stops with this error, and `validate-config` lists the file as `[FAIL]` | confirm the contents belong to the chain the filename names, then set `alias` to the filename; if they are another chain's, restore the right file |
 
 ## Deploy
 
