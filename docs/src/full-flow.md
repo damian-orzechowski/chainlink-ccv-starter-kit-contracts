@@ -22,8 +22,9 @@ signed by whoever holds the role **at that moment**: the deployer until acceptan
 acceptance lands, drift will show pending transfers.
 
 Only one ordering is enforced anywhere: **the three deploy steps, per chain** (factory →
-resolver → verifier). Everything in the configure step writes disjoint state, can run in
-any order, and is safe to re-run.
+resolver → verifier). Everything in the configure step can run in any order and is safe
+to re-run, with one exception: to turn a lane's allowlist on, run `apply-allowlists`
+before `apply-remote-config`.
 
 ```bash
 export TAG=0x00010001    # this example's tag — pick your own; catalog it and use it on both lane endpoints
@@ -140,7 +141,7 @@ configure anything on top of a diverged resolver.
 ## 3. Configure — per chain, grouped by caller
 
 Run on **each chain** (`sepolia`, then `base_sepolia`). Order within a chain does not
-matter. Each script maps to **one** privileged on-chain call and **one** role — there is
+matter, except for [turning an allowlist on](configure.md). Each script maps to **one** privileged on-chain call and **one** role — there is
 no combined script to split; the grouping below is by **who must sign**, not by script
 file.
 

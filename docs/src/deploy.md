@@ -277,7 +277,7 @@ above) have run there. The factory must be the deployer's first transaction on t
 recorded: sending either first would use up nonce 0 and break address parity for good.
 
 1. `make deploy-price-adapter` for each token.
-2. `make deploy-bps-verifier`, then the usual configure steps, `apply-remote-config` first.
+2. `make deploy-bps-verifier`, then the usual configure steps, `apply-remote-config` before `apply-bps-config`.
 3. List each token and its adapter under the verifier entry's `pricedTokens`.
 4. `make apply-bps-config`. Re-run it after editing `pricedTokens` or a `bpsFeeConfig`.
 

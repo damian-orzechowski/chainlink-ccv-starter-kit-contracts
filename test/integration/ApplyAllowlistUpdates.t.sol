@@ -222,7 +222,7 @@ contract ApplyAllowlistUpdatesTest is CommitteeVerifierSetup {
     Types.LaneConfig memory lane = _selectableLane(SRC_ALIAS, DEST, VERSION_TAG);
     lane.allowlist.allowlistEnabled = false;
     lane.allowlist.allowedSenders = _single(SENDER_A);
-    vm.expectRevert("ApplyAllowlistUpdates: allowedSenders requires allowlistEnabled=true");
+    vm.expectRevert("ApplyAllowlistUpdates: lane test-lane: allowedSenders requires allowlistEnabled=true");
     // the expected revert is the assertion; the call returns no value
     // forge-lint: disable-next-line(unused-return)
     script.argsFor(_oneLane(lane), SRC_ALIAS, VERSION_TAG, address(verifier));
@@ -231,7 +231,7 @@ contract ApplyAllowlistUpdatesTest is CommitteeVerifierSetup {
   function test_reverts_whenSenderIsZeroAddress() public {
     Types.LaneConfig memory lane = _selectableLane(SRC_ALIAS, DEST, VERSION_TAG);
     lane.allowlist.allowedSenders = _single(address(0));
-    vm.expectRevert("ApplyAllowlistUpdates: zero-address sender in allowedSenders");
+    vm.expectRevert("ApplyAllowlistUpdates: lane test-lane: zero address in .allowlist.allowedSenders");
     // the expected revert is the assertion; the call returns no value
     // forge-lint: disable-next-line(unused-return)
     script.argsFor(_oneLane(lane), SRC_ALIAS, VERSION_TAG, address(verifier));
@@ -240,7 +240,9 @@ contract ApplyAllowlistUpdatesTest is CommitteeVerifierSetup {
   function test_reverts_whenSendersDuplicated() public {
     Types.LaneConfig memory lane = _selectableLane(SRC_ALIAS, DEST, VERSION_TAG);
     lane.allowlist.allowedSenders = _pair(SENDER_A, SENDER_A);
-    vm.expectRevert("ApplyAllowlistUpdates: duplicate sender in allowedSenders");
+    vm.expectRevert(
+      "ApplyAllowlistUpdates: lane test-lane: duplicate address 0x00000000000000000000000000000000000000A1 in .allowlist.allowedSenders"
+    );
     // the expected revert is the assertion; the call returns no value
     // forge-lint: disable-next-line(unused-return)
     script.argsFor(_oneLane(lane), SRC_ALIAS, VERSION_TAG, address(verifier));

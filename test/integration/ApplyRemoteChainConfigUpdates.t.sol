@@ -254,6 +254,94 @@ contract ApplyRemoteChainConfigUpdatesTest is CommitteeVerifierSetup {
   }
 
   // ---------------------------------------------------------------------------
+  //  allowlistEnabled: this script never turns it on
+  // ---------------------------------------------------------------------------
+
+  /// @dev Turns the allowlist on for `dest` with `sender`, as apply-allowlists would.
+  function _enableAllowlist(
+    uint64 dest,
+    address sender
+  ) internal {
+    BaseVerifier.AllowlistConfigArgs[] memory args = new BaseVerifier.AllowlistConfigArgs[](1);
+    args[0].destChainSelector = dest;
+    args[0].allowlistEnabled = true;
+    args[0].addedAllowlistedSenders = new address[](1);
+    args[0].addedAllowlistedSenders[0] = sender;
+    verifier.applyAllowlistUpdates(args);
+  }
+
+  function _allowlistOffError() internal pure returns (bytes memory) {
+    return bytes(
+      string.concat(
+        "ApplyRemoteChainConfigUpdates: lane test-lane has allowlistEnabled=true, but the verifier has the",
+        " allowlist off for its destination - run make apply-allowlists CHAIN=",
+        SRC_ALIAS,
+        " TAG=",
+        ConfigLib.tagToString(VERSION_TAG),
+        " first (and execute it)"
+      )
+    );
+  }
+
+  function test_argsFor_reverts_whenLaneTurnsTheAllowlistOn() public {
+    assertTrue(_applyRemoteChainConfig(ROUTER, 200000), "setup: apply failed");
+    Types.LaneConfig memory lane = _selectableLane(SRC_ALIAS, DEST, VERSION_TAG);
+    lane.allowlist.allowlistEnabled = true;
+
+    vm.expectRevert(_allowlistOffError());
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    script.argsFor(_oneLane(lane), SRC_ALIAS, VERSION_TAG, address(verifier));
+  }
+
+  /// @dev A destination with no remote chain config yet reads as allowlist off.
+  function test_argsFor_reverts_whenNewLaneHasTheAllowlistOn() public {
+    Types.LaneConfig memory lane = _selectableLane(SRC_ALIAS, DEST, VERSION_TAG);
+    lane.allowlist.allowlistEnabled = true;
+
+    vm.expectRevert(_allowlistOffError());
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    script.argsFor(_oneLane(lane), SRC_ALIAS, VERSION_TAG, address(verifier));
+  }
+
+  /// @dev apply-allowlists first, on a destination with no remote chain config: the
+  ///      remote config then stages and keeps the flag and the senders.
+  function test_argsFor_stages_afterApplyAllowlistsTurnedTheAllowlistOn() public {
+    address sender = address(0x5E11);
+    _enableAllowlist(DEST, sender);
+    Types.LaneConfig memory lane = _selectableLane(SRC_ALIAS, DEST, VERSION_TAG);
+    lane.allowlist.allowlistEnabled = true;
+
+    (BaseVerifier.RemoteChainConfigArgs[] memory args, uint256 matched) =
+      script.argsFor(_oneLane(lane), SRC_ALIAS, VERSION_TAG, address(verifier));
+    assertEq(matched, 1);
+    assertEq(args.length, 1, "router and fees still to set");
+    BaseScript.Call memory call = script.callFor(address(verifier), args);
+    (bool ok,) = call.to.call(call.data);
+    assertTrue(ok, "apply failed");
+
+    (BaseVerifier.RemoteChainConfigArgs memory cfg, address[] memory senders) = verifier.getRemoteChainConfig(DEST);
+    assertEq(address(cfg.router), ROUTER, "router set");
+    assertTrue(cfg.allowlistEnabled, "allowlist still on");
+    assertEq(senders.length, 1, "senders kept");
+    assertEq(senders[0], sender, "senders kept");
+  }
+
+  function test_argsFor_stages_whenLaneTurnsTheAllowlistOff() public {
+    assertTrue(_applyRemoteChainConfig(ROUTER, 200000), "setup: apply failed");
+    _enableAllowlist(DEST, address(0x5E11));
+    Types.LaneConfig memory lane = _selectableLane(SRC_ALIAS, DEST, VERSION_TAG);
+    assertFalse(lane.allowlist.allowlistEnabled, "setup: lane has the allowlist off");
+
+    (BaseVerifier.RemoteChainConfigArgs[] memory args, uint256 matched) =
+      script.argsFor(_oneLane(lane), SRC_ALIAS, VERSION_TAG, address(verifier));
+    assertEq(matched, 1);
+    assertEq(args.length, 1, "the flag change stages");
+    assertFalse(args[0].allowlistEnabled, "writes the flag off");
+  }
+
+  // ---------------------------------------------------------------------------
   //  run: a run that stages nothing still clears the previous run's batch
   // ---------------------------------------------------------------------------
 

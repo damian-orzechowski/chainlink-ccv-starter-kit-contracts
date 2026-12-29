@@ -11,7 +11,8 @@ import {console2} from "forge-std/console2.sol";
 
 /// @title ApplyRemoteChainConfigUpdates
 /// @notice Per destination: local router + verification fee + gas +
-///         payload size + allowlist toggle on the CommitteeVerifier.
+///         payload size + allowlist flag on the CommitteeVerifier. It refuses to turn the
+///         allowlist on: run ApplyAllowlistUpdates first for that.
 ///         Runs every lane whose SOURCE is the given chain AND whose versionTag matches the
 ///         given one (one verifier per run), batched into ONE call, and skips the
 ///         lanes already matching on-chain — so --rpc-url is required in BOTH output
@@ -80,6 +81,7 @@ contract ApplyRemoteChainConfigUpdates is BaseScript {
       ++matched;
 
       _assertValidConfig(lane);
+      _assertNotEnablingAllowlist(verifier, lane);
 
       // Every field this script writes already matches.
       if (isCurrent(verifier, lane)) {
@@ -185,5 +187,33 @@ contract ApplyRemoteChainConfigUpdates is BaseScript {
     if (lane.remote.router == address(0)) {
       console2.log("  WARN router == 0: OUTBOUND PAUSED for this destination (emergency lever)");
     }
+  }
+
+  /// @dev Reverts when the lane has allowlistEnabled on and the verifier has it off for the
+  ///      lane's destination. Only ApplyAllowlistUpdates turns the flag on, in the same call
+  ///      that adds the senders.
+  function _assertNotEnablingAllowlist(
+    address verifier,
+    Types.LaneConfig memory lane
+  ) internal view {
+    if (!lane.allowlist.allowlistEnabled) return;
+    (
+      BaseVerifier.RemoteChainConfigArgs memory remote,
+      // the senders are not compared here
+      // forge-lint: disable-next-line(unused-return)
+    ) = CommitteeVerifier(verifier).getRemoteChainConfig(lane.dest.chainSelector);
+    require(
+      remote.allowlistEnabled,
+      string.concat(
+        "ApplyRemoteChainConfigUpdates: lane ",
+        lane.name,
+        " has allowlistEnabled=true, but the verifier has the allowlist off for its destination",
+        " - run make apply-allowlists CHAIN=",
+        lane.source.aliasName,
+        " TAG=",
+        ConfigLib.tagToString(lane.versionTag),
+        " first (and execute it)"
+      )
+    );
   }
 }

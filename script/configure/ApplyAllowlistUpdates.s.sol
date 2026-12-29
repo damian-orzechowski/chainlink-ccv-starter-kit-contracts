@@ -192,16 +192,8 @@ contract ApplyAllowlistUpdates is BaseScript {
     Types.LaneConfig memory lane
   ) internal pure {
     require(lane.dest.chainSelector != 0, "ApplyAllowlistUpdates: destChainSelector cannot be zero");
-    address[] memory senders = lane.allowlist.allowedSenders;
-    if (senders.length > 0) {
-      require(lane.allowlist.allowlistEnabled, "ApplyAllowlistUpdates: allowedSenders requires allowlistEnabled=true");
-    }
-    for (uint256 i = 0; i < senders.length; ++i) {
-      require(senders[i] != address(0), "ApplyAllowlistUpdates: zero-address sender in allowedSenders");
-      for (uint256 j = i + 1; j < senders.length; ++j) {
-        // ConfigLib rejects a duplicate on load; this covers lanes passed to argsFor directly.
-        require(senders[i] != senders[j], "ApplyAllowlistUpdates: duplicate sender in allowedSenders");
-      }
-    }
+    // ConfigLib applies the same rules on load; this covers lanes passed to argsFor directly.
+    string memory err = ConfigLib.allowlistError(lane.allowlist);
+    require(bytes(err).length == 0, string.concat("ApplyAllowlistUpdates: lane ", lane.name, ": ", err));
   }
 }
