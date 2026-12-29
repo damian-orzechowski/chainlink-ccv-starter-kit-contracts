@@ -50,6 +50,15 @@ contract WstETHUSDPriceAdapterTest is Test {
     adapter.getValueInUSDCents(1e18);
   }
 
+  function test_reverts_whenUpdatedPastFutureSkewLimit() public {
+    uint256 aheadAt = block.timestamp + PriceFeedLib.MAX_FUTURE_SKEW + 1;
+    feed.setUpdatedAt(aheadAt);
+    vm.expectRevert(abi.encodeWithSelector(PriceFeedLib.StalePrice.selector, address(feed), aheadAt, MAX_STALENESS));
+    // the expected revert is the assertion; the call returns no value
+    // forge-lint: disable-next-line(unused-return)
+    adapter.getValueInUSDCents(1e18);
+  }
+
   function test_reverts_whenNonPositivePrice() public {
     feed.setAnswer(0);
     vm.expectRevert(abi.encodeWithSelector(PriceFeedLib.NonPositivePrice.selector, address(feed), int256(0)));
