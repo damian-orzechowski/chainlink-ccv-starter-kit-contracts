@@ -151,9 +151,11 @@ end up in verifier constructor args, so the override is guarded:
   `make sync-check ALLOW_CUSTOM_API_BASE=true`); the same variable exported in the
   environment is ignored. A `CCIP_API_BASE` left exported in a shell profile or CI
   environment therefore fails every run instead of silently switching hosts.
-- Every `discover` / `bootstrap` / `check` / `sync` run prints `CCIP API: <base>` first, and
+- Every `discover` / `bootstrap` / `check` / `sync` run prints `CCIP API: https://host[:port]` first, and
   an allowed non-default base also prints a `WARN` on stderr naming it, so a substituted host
   shows up in CI logs.
+- Messages show a base as `https://host[:port]` only. Its path is never printed, so a key
+  placed in the path does not reach logs.
 - The chain selector must be 1–20 digits, and `discover --env` must be `mainnet` or `testnet`,
   before either goes into a URL.
 
