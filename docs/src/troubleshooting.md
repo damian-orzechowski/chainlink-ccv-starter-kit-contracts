@@ -23,13 +23,15 @@ are always **0** clean, **1** finding, **2** could not run.
 | `DeployResolver: resolver.roles.owner unset` | the operator file's `resolver.roles` entry has no owner | set it before deploy — see [Deploying §2](deploy.md#2-deploy-the-resolver) |
 | `DeployVerifier: verifier.owner role unset` (or storageLocationsAdmin / feeAggregator) | no `verifiers[]` entry for this tag in the operator file | add the entry **before** deploy — see [Deploying §3](deploy.md#3-deploy-the-verifier) |
 | resolver addresses differ across chains | factory or initcode diverged | stop; do not configure on top — redeploy from a known-good build on the diverged chain |
-| `deploy-verifier` for a tag already deployed on that chain | record already has the tag | **`DeployVerifier: versionTag … already recorded`** — intended rotation: `ALLOW_TAG_REPLACE=true`; otherwise use a new tag |
+| `deploy-verifier` for a tag already deployed on that chain | record already has the tag | **`DeployVerifier: versionTag … already recorded`** — to rotate a verifier, use a new tag: see [Rotating a verifier](operations.md#rotating-a-verifier). `ALLOW_TAG_REPLACE=true` is only for redoing a failed deploy that nothing routes to yet |
+| `DeployVerifier: ALLOW_TAG_REPLACE refused - verifier … is live on resolver …` | the resolver still routes an inbound tag or outbound destination to the verifier you are replacing; messages may be pending under it | do not replace it: rotate to a new tag. If the old deploy is genuinely unused, unmap it on the resolver first |
 | broadcast reported a failed tx, later steps say **`no code at …`** | the record was written during simulation, before the tx failed | check the explorer, then delete the stale block from `config/deployments/<alias>.json` and re-deploy |
 
 ## Configure
 
 | error / symptom | meaning | fix |
 |---|---|---|
+| `ApplyInboundImplementationUpdates: tag … already maps to verifier …` | the record names a different verifier for a tag the resolver already routes; re-pointing it sends messages still pending under the old verifier to the new one | rotate to a new tag instead. To repair a mapping, wait until nothing is pending under the old verifier, then re-run with `ALLOW_INBOUND_REPLACE=true` |
 | `BaseScript: OUTPUT_MODE must be exactly EOA or SAFE` | `OUTPUT_MODE` unset, empty, or misspelled | export exactly `EOA` or `SAFE` before configure/ownership/fee scripts |
 | `BaseScript: SAFE output needs SAFE_ADDRESS` | SAFE mode without executing Safe | set `SAFE_ADDRESS=0x…` to the Safe that will import the batch |
 | `BaseScript: no code at verifier …` | RPC points at wrong network or verifier not deployed | check `--rpc-url` matches the chain alias; confirm tag is in deployment record |

@@ -215,7 +215,7 @@ contract DeployAndConfigureTest is CommitteeVerifierSetup {
 
     vm.expectRevert(
       "DeployVerifier: versionTag 0x00010001 already recorded for local"
-      " - pick a new tag, or set ALLOW_TAG_REPLACE=true to replace a deploy nothing references yet"
+      " - pick a new tag, or set ALLOW_TAG_REPLACE=true to replace a deploy nothing routes to yet"
     );
     // the expected revert is the assertion; the return is irrelevant
     // forge-lint: disable-next-line(unused-return)
@@ -232,6 +232,59 @@ contract DeployAndConfigureTest is CommitteeVerifierSetup {
 
     assertEq(deployment.verifiers.length, 1, "replaced, not appended");
     assertEq(deployment.verifiers[0].addr, address(0xBEEF), "new address under the same tag");
+  }
+
+  // ---------------------------------------------------------------------------
+  //  ALLOW_TAG_REPLACE is refused while the resolver routes to the old verifier (L-22)
+  // ---------------------------------------------------------------------------
+
+  function _refusedPrefix() internal view returns (string memory) {
+    return string.concat(
+      "DeployVerifier: ALLOW_TAG_REPLACE refused - verifier ",
+      vm.toString(address(verifier)),
+      " recorded for tag 0x00010001 is live on resolver ",
+      vm.toString(address(resolver)),
+      " ("
+    );
+  }
+
+  string internal constant REFUSED_FIX =
+    "): messages may still be pending under it. Rotate to a new tag (docs/src/operations.md, Rotating a verifier)";
+
+  function test_requireUnrouted_refusesWhileInboundRoutesToIt() public {
+    resolver.applyInboundImplementationUpdates(applyInbound.toInboundArgs(VERSION_TAG, address(verifier)));
+    DeployVerifierHarness harness = new DeployVerifierHarness();
+    vm.expectRevert(bytes(string.concat(_refusedPrefix(), "inbound for tag 0x00010001", REFUSED_FIX)));
+    harness.requireUnrouted(_deployment(), VERSION_TAG);
+  }
+
+  function test_requireUnrouted_refusesWhileAnotherTagRoutesToIt() public {
+    // Any inbound tag counts, not only the one being replaced.
+    resolver.applyInboundImplementationUpdates(applyInbound.toInboundArgs(VERSION_TAG_V2, address(verifier)));
+    DeployVerifierHarness harness = new DeployVerifierHarness();
+    vm.expectRevert(bytes(string.concat(_refusedPrefix(), "inbound for tag 0x00010002", REFUSED_FIX)));
+    harness.requireUnrouted(_deployment(), VERSION_TAG);
+  }
+
+  function test_requireUnrouted_refusesWhileOutboundRoutesToIt() public {
+    resolver.applyOutboundImplementationUpdates(_outboundArgs(_lane()));
+    DeployVerifierHarness harness = new DeployVerifierHarness();
+    vm.expectRevert(bytes(string.concat(_refusedPrefix(), "outbound to dest selector 2222", REFUSED_FIX)));
+    harness.requireUnrouted(_deployment(), VERSION_TAG);
+  }
+
+  function test_requireUnrouted_passesWhenNothingRoutesToIt() public {
+    // The resolver routes the tag elsewhere: the recorded verifier is not live.
+    resolver.applyInboundImplementationUpdates(applyInbound.toInboundArgs(VERSION_TAG, address(pausableVerifier)));
+    new DeployVerifierHarness().requireUnrouted(_deployment(), VERSION_TAG);
+  }
+
+  function test_requireUnrouted_passesWithoutAResolver() public {
+    Types.Deployment memory deployment = _deployment();
+    deployment.resolver = address(0);
+    new DeployVerifierHarness().requireUnrouted(deployment, VERSION_TAG);
+    deployment.resolver = address(0xDEAD); // recorded but not deployed: nothing can route
+    new DeployVerifierHarness().requireUnrouted(deployment, VERSION_TAG);
   }
 
   // ===========================================================================

@@ -14,6 +14,13 @@ import {console2} from "forge-std/console2.sol";
 ///         Batched per chain, and tags already matching on-chain are left out — so
 ///         --rpc-url is required in BOTH output modes.
 ///
+/// @dev Refuses to re-point a tag the resolver already maps to a DIFFERENT verifier: the
+///      resolver keeps one inbound address per tag and overwrites it, so messages still
+///      pending under the old verifier would resolve to the new one and fail verification
+///      unless it accepts their signatures. A rotation takes a new tag and leaves the old
+///      mapping until its messages drain (docs/src/operations.md). ALLOW_INBOUND_REPLACE=true
+///      overrides, for repairing a mapping once nothing is pending under it.
+///
 /// Usage:
 ///   OUTPUT_MODE=SAFE forge script script/configure/ApplyInboundImplementationUpdates.s.sol \
 ///     --sig "run(string)" sepolia --rpc-url $SEPOLIA_RPC_URL
@@ -50,7 +57,9 @@ contract ApplyInboundImplementationUpdates is BaseScript {
     string calldata chainAlias
   ) external {
     _initOutput(chainAlias);
-    _run(chainAlias, ConfigLib.readDeployment(chainAlias), ConfigLib.readLanes());
+    _run(
+      chainAlias, ConfigLib.readDeployment(chainAlias), ConfigLib.readLanes(), vm.envOr("ALLOW_INBOUND_REPLACE", false)
+    );
   }
 
   /// @dev run() past output selection, with its config reads as parameters so a test can
@@ -58,7 +67,8 @@ contract ApplyInboundImplementationUpdates is BaseScript {
   function _run(
     string memory chainAlias,
     Types.Deployment memory deployment,
-    Types.LaneConfig[] memory lanes
+    Types.LaneConfig[] memory lanes,
+    bool allowReplace
   ) internal {
     // The diff below reads the resolver, so an unreachable one must fail here with a
     // legible reason rather than as a bare revert inside the first getter call.
@@ -72,7 +82,7 @@ contract ApplyInboundImplementationUpdates is BaseScript {
       console2.log("  nothing to do: no lane has this chain as destination");
     } else {
       (VersionedVerifierResolver.InboundImplementationArgs[] memory args, uint256 staged) =
-        _buildInboundArgs(deployment, tags);
+        _buildInboundArgs(deployment, tags, allowReplace);
       if (staged == 0) {
         console2.log("  nothing to do: every inbound version is already current:", tags.length);
       } else {
@@ -108,10 +118,12 @@ contract ApplyInboundImplementationUpdates is BaseScript {
   }
 
   /// @dev Resolves each tag against the deployment record (reverting if that tag
-  ///      was never deployed here) and drops the tags already current on-chain.
+  ///      was never deployed here) and drops the tags already current on-chain. A tag
+  ///      mapped to another verifier reverts unless `allowReplace` (see the contract doc).
   function _buildInboundArgs(
     Types.Deployment memory deployment,
-    bytes4[] memory tags
+    bytes4[] memory tags,
+    bool allowReplace
   ) private view returns (VersionedVerifierResolver.InboundImplementationArgs[] memory args, uint256 staged) {
     uint256 count = 0;
     for (uint256 i = 0; i < tags.length; ++i) {
@@ -124,6 +136,25 @@ contract ApplyInboundImplementationUpdates is BaseScript {
       if (isCurrent(deployment.resolver, tags[i], verifier)) {
         console2.log("  version UNCHANGED:", ConfigLib.tagToString(tags[i]));
         continue;
+      }
+      address current =
+        VersionedVerifierResolver(deployment.resolver).getInboundImplementation(abi.encodePacked(tags[i]));
+      if (current != address(0)) {
+        require(
+          allowReplace,
+          string.concat(
+            "ApplyInboundImplementationUpdates: tag ",
+            ConfigLib.tagToString(tags[i]),
+            " already maps to verifier ",
+            vm.toString(current),
+            " on the resolver; re-pointing it to ",
+            vm.toString(verifier),
+            " sends messages still pending under it to the new verifier - rotate to a new tag,"
+            " or set ALLOW_INBOUND_REPLACE=true once nothing is pending under the old one"
+          )
+        );
+        console2.log("  WARN re-pointing a live tag (ALLOW_INBOUND_REPLACE):", ConfigLib.tagToString(tags[i]));
+        console2.log("    replaced verifier:", current);
       }
       console2.log("  version STAGED:", ConfigLib.tagToString(tags[i]));
       console2.log("    verifier:", verifier);

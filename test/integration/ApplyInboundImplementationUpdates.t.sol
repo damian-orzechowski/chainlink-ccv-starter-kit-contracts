@@ -25,7 +25,19 @@ contract ApplyInboundImplementationUpdatesHarness is ApplyInboundImplementationU
     Types.LaneConfig[] memory lanes
   ) external {
     _initOutput(OutputMode.SAFE, outputAlias, address(0x5AFE));
-    _run(chainAlias, deployment, lanes);
+    _run(chainAlias, deployment, lanes, false);
+  }
+
+  /// @dev `runSafe` with ALLOW_INBOUND_REPLACE set to `allowReplace`.
+  function runSafe(
+    string calldata outputAlias,
+    string calldata chainAlias,
+    Types.Deployment memory deployment,
+    Types.LaneConfig[] memory lanes,
+    bool allowReplace
+  ) external {
+    _initOutput(OutputMode.SAFE, outputAlias, address(0x5AFE));
+    _run(chainAlias, deployment, lanes, allowReplace);
   }
 }
 
@@ -151,5 +163,53 @@ contract ApplyInboundImplementationUpdatesTest is CommitteeVerifierSetup {
     script.runSafe(outputAlias, DEST_ALIAS, _fixtureDeployment(DEST_ALIAS), lanes);
 
     assertFalse(vm.exists(path), "stale batch removed rather than left importable");
+  }
+
+  // ---------------------------------------------------------------------------
+  //  run: a tag already mapped to another verifier is not re-pointed (L-22)
+  // ---------------------------------------------------------------------------
+
+  address internal constant OLD_VERIFIER = address(0x01D);
+
+  function _destLanes() internal pure returns (Types.LaneConfig[] memory lanes) {
+    lanes = new Types.LaneConfig[](1);
+    lanes[0] = _lane("zz-scratch-src-chain", DEST_ALIAS, VERSION);
+  }
+
+  function test_run_liveTagMappedElsewhere_refusesWithoutOverride() public {
+    assertTrue(_applyInbound(VERSION, OLD_VERIFIER), "setup: tag live on the old verifier");
+    vm.expectRevert(
+      bytes(
+        string.concat(
+          "ApplyInboundImplementationUpdates: tag 0x00010001 already maps to verifier ",
+          vm.toString(OLD_VERIFIER),
+          " on the resolver; re-pointing it to ",
+          vm.toString(address(verifier)),
+          " sends messages still pending under it to the new verifier - rotate to a new tag,"
+          " or set ALLOW_INBOUND_REPLACE=true once nothing is pending under the old one"
+        )
+      )
+    );
+    script.runSafe("test/inbound-live-tag-refused", DEST_ALIAS, _fixtureDeployment(DEST_ALIAS), _destLanes());
+  }
+
+  function test_run_liveTagMappedElsewhere_overrideStagesTheRemap() public {
+    string memory outputAlias = "test/inbound-live-tag-override";
+    string memory path = _plantStaleBatch(outputAlias, "apply-inbound-implementations");
+    assertTrue(_applyInbound(VERSION, OLD_VERIFIER), "setup: tag live on the old verifier");
+
+    script.runSafe(outputAlias, DEST_ALIAS, _fixtureDeployment(DEST_ALIAS), _destLanes(), true);
+
+    assertTrue(vm.contains(vm.readFile(path), "\"data\""), "the remap is staged");
+  }
+
+  function test_run_unmappedTag_stagesWithoutOverride() public {
+    string memory outputAlias = "test/inbound-unmapped-tag";
+    string memory path = _plantStaleBatch(outputAlias, "apply-inbound-implementations");
+    assertEq(_inboundImplementation(VERSION), address(0), "setup: tag not mapped yet");
+
+    script.runSafe(outputAlias, DEST_ALIAS, _fixtureDeployment(DEST_ALIAS), _destLanes());
+
+    assertTrue(vm.contains(vm.readFile(path), "\"data\""), "first mapping of a tag needs no override");
   }
 }
