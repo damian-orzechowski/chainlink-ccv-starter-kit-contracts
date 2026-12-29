@@ -124,12 +124,7 @@ contract BalanceReport is BaseScript {
     } else {
       console2.log("  resolver feeAggregator:", rAgg);
     }
-    if (rOk && operator.resolver.roles.feeAggregator != address(0) && rAgg != operator.resolver.roles.feeAggregator) {
-      console2.log(
-        "  DRIFT resolver feeAggregator != config/operator/chains/<alias>.json; expected:",
-        operator.resolver.roles.feeAggregator
-      );
-    }
+    if (rOk) _logAggregatorDrift("  ", "resolver ", rAgg, operator.resolver.roles.feeAggregator);
 
     if (chainConfig.feeTokens.length == 0) {
       console2.log("  no feeTokens configured for this chain; add them to config/chains/<alias>.json");
@@ -170,9 +165,7 @@ contract BalanceReport is BaseScript {
       console2.log("    WARN no roles entry for this versionTag in config/operator/chains/<alias>.json");
     } else {
       address intended = ConfigLib.verifierConfigByTag(operator, entry.versionTag).roles.feeAggregator;
-      if (vOk && intended != address(0) && vAgg != intended) {
-        console2.log("    DRIFT feeAggregator != config/operator/chains/<alias>.json; expected:", intended);
-      }
+      if (vOk) _logAggregatorDrift("    ", "", vAgg, intended);
     }
 
     TokenBalance[] memory balances = readBalances(entry.addr, address(0), feeTokens);
@@ -184,5 +177,38 @@ contract BalanceReport is BaseScript {
         console2.log("      balance: UNREADABLE (not an ERC20 at this address?)");
       }
     }
+  }
+
+  /// @notice The DRIFT line for one contract's fee aggregator, or "" when it matches. The
+  ///         rule is SweepFees': the live aggregator must equal the configured one, so a
+  ///         live aggregator with none configured is drift too.
+  function aggregatorDrift(
+    string memory label,
+    address live,
+    address intended
+  ) public pure returns (string memory) {
+    if (live == intended) return "";
+    if (intended == address(0)) {
+      return string.concat(
+        "DRIFT ",
+        label,
+        "feeAggregator ",
+        vm.toString(live),
+        " is not declared in config/operator/chains/<alias>.json; sweep-fees refuses until it is"
+      );
+    }
+    return string.concat(
+      "DRIFT ", label, "feeAggregator != config/operator/chains/<alias>.json; expected: ", vm.toString(intended)
+    );
+  }
+
+  function _logAggregatorDrift(
+    string memory indent,
+    string memory label,
+    address live,
+    address intended
+  ) private pure {
+    string memory line = aggregatorDrift(label, live, intended);
+    if (bytes(line).length != 0) console2.log(string.concat(indent, line));
   }
 }
