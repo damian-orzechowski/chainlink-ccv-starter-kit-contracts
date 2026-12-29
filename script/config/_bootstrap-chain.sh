@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  _bootstrap-chain.sh <alias> <configPath> <templatePath> <flatSourceFile> <sourceName>
+#  _bootstrap-chain.sh <alias> <configPath> <templatePath> <flatSourceFile> <sourceName> <requestedSelector>
 #
 #  Seeds config/chains/<alias>.json from the template plus a source's CCIP-core fields.
 #  The owned field set and comparison rules live in core-fields.jq, shared with
 #  _merge-core.sh.
+#
+#  The source's chainSelector must equal <requestedSelector>, or nothing is written.
 #
 #  NEVER overwrites. If the target does not exist it is created from the template with
 #  alias, chainSelector and the core fields filled in from the source: a complete file,
@@ -16,18 +18,25 @@
 # =============================================================================
 set -uo pipefail
 
-ALIAS="${1:?usage: _bootstrap-chain.sh <alias> <config> <template> <flat> <sourceName>}"
+ALIAS="${1:?usage: _bootstrap-chain.sh <alias> <config> <template> <flat> <sourceName> <requestedSelector>}"
 CONFIG_PATH="${2:?}"
 TEMPLATE_PATH="${3:?}"
 FLAT_PATH="${4:?}"
 SOURCE_NAME="${5:?}"
+REQUESTED_SELECTOR="${6:?}"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 jqlib() { jq -L "$HERE" "$@"; }
 
+# Also checked in ccip-config-source.sh; here it covers a source file that script did not produce.
+SRC_SELECTOR="$(jq -r '.chainSelector | tostring' "$FLAT_PATH")"
+if [ "$SRC_SELECTOR" != "$REQUESTED_SELECTOR" ]; then
+    echo "  GUARD FAIL $ALIAS: source chainSelector $SRC_SELECTOR != requested $REQUESTED_SELECTOR"
+    exit 2
+fi
+
 # ---------------------------------------------------------------- existing file
 if [ -f "$CONFIG_PATH" ]; then
-    SRC_SELECTOR="$(jq -r '.chainSelector | tostring' "$FLAT_PATH")"
     CFG_SELECTOR="$(jq -r '.chainSelector | tostring' "$CONFIG_PATH")"
     if [ "$SRC_SELECTOR" != "$CFG_SELECTOR" ]; then
         echo "  GUARD FAIL $ALIAS: source chainSelector $SRC_SELECTOR != config $CFG_SELECTOR"
