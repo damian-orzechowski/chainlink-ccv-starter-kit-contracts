@@ -65,6 +65,8 @@ contract ApplyAllowlistUpdates is BaseScript {
 
   /// @notice The args a run would stage: one entry per lane whose SOURCE is `chainAlias`
   ///         and whose tag is `versionTag`, minus the lanes already current on-chain.
+  /// @dev Reverts when a matched lane fails _assertValidConfig. That covers a duplicate sender, so
+  ///      `lanes` need not come from ConfigLib.
   /// @return args The entries to send, in lane order. Its length IS the staged count.
   /// @return matched How many lanes the filters selected, staged or not.
   function argsFor(
@@ -197,6 +199,7 @@ contract ApplyAllowlistUpdates is BaseScript {
     for (uint256 i = 0; i < senders.length; ++i) {
       require(senders[i] != address(0), "ApplyAllowlistUpdates: zero-address sender in allowedSenders");
       for (uint256 j = i + 1; j < senders.length; ++j) {
+        // ConfigLib rejects a duplicate on load; this covers lanes passed to argsFor directly.
         require(senders[i] != senders[j], "ApplyAllowlistUpdates: duplicate sender in allowedSenders");
       }
     }
