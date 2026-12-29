@@ -26,6 +26,8 @@ contract DriftCheckTest is CommitteeVerifierSetup {
   string internal constant REMOTE_ALIAS = "remote_chain";
   uint64 internal constant LOCAL_SELECTOR = 1111;
   uint64 internal constant REMOTE_SELECTOR = 2222;
+  /// @dev A selector the fixture verifier holds no config for.
+  uint64 internal constant UNCONFIGURED_SELECTOR = 9999;
 
   address internal constant ROUTER = address(0x9001);
   /// @dev An ARMProxy other than the one every fixture verifier was constructed with.
@@ -163,10 +165,10 @@ contract DriftCheckTest is CommitteeVerifierSetup {
   }
 
   /// @dev An unrecorded factory is skipped rather than compared against zero.
-  function test_absentFactory_isNotDrift() public view {
+  function test_absentFactory_rolesAreSkipped() public view {
     Types.Deployment memory deployment = _deployment();
     deployment.factory = address(0);
-    assertEq(script.checkRoles(deployment, _roles()), 0, "absent factory must not count as drift");
+    assertEq(script.checkRoles(deployment, _roles()), 0, "checkRoles skips an absent factory");
   }
 
   /// @dev Roles are per verifier: a recorded verifier with no roles entry has no
@@ -325,13 +327,66 @@ contract DriftCheckTest is CommitteeVerifierSetup {
     assertEq(script.checkLanes(_deployment(), _roles(), lanes), 0, "same set, different order");
   }
 
-  /// @dev An unconfigured lane reads back as a zeroed struct, not a revert. That must
-  ///      surface as drift on every field rather than passing silently.
+  /// @dev An unconfigured lane reads back as a zeroed struct, not a revert. It is one
+  ///      drift, and its fields are not compared.
   function test_drift_unconfiguredOutboundLane() public view {
     Types.LaneCommittee[] memory lanes = new Types.LaneCommittee[](1);
     lanes[0] = _outboundLane();
-    lanes[0].lane.dest.chainSelector = 9999; // never configured on the verifier
-    assertGt(script.checkLanes(_deployment(), _roles(), lanes), 0, "unconfigured lane must be drift");
+    lanes[0].lane.dest.chainSelector = UNCONFIGURED_SELECTOR;
+    assertEq(script.checkLanes(_deployment(), _roles(), lanes), 1, "unconfigured lane is one drift");
+  }
+
+  /// @dev The lane file holds the same zeros an unconfigured destination reads back as.
+  function test_drift_unconfiguredOutboundLane_zeroedLaneFile() public view {
+    Types.LaneCommittee[] memory lanes = new Types.LaneCommittee[](1);
+    lanes[0] = _outboundLane();
+    lanes[0].lane.dest.chainSelector = UNCONFIGURED_SELECTOR;
+    lanes[0].lane.remote =
+      Types.RemoteChainConfig({router: address(0), feeUSDCents: 0, gasForVerification: 0, payloadSizeBytes: 0});
+    assertEq(
+      script.checkLanes(_deployment(), _roles(), lanes), 1, "zeros in the file do not match an unconfigured lane"
+    );
+  }
+
+  /// @dev A paused lane (zero router, gasForVerification kept) is configured, so its
+  ///      fields are compared.
+  function test_pausedOutboundLane_isComparedFieldByField() public {
+    BaseVerifier.RemoteChainConfigArgs[] memory remotes = new BaseVerifier.RemoteChainConfigArgs[](1);
+    remotes[0] = BaseVerifier.RemoteChainConfigArgs({
+      router: IRouter(address(0)),
+      remoteChainSelector: REMOTE_SELECTOR,
+      allowlistEnabled: false,
+      feeUSDCents: FEE_USD_CENTS,
+      gasForVerification: GAS_FOR_VERIFICATION,
+      payloadSizeBytes: PAYLOAD_SIZE_BYTES
+    });
+    verifier.applyRemoteChainConfigUpdates(remotes);
+
+    Types.LaneCommittee[] memory lanes = _lanes();
+    lanes[0].lane.remote.router = address(0);
+    assertEq(script.checkLanes(_deployment(), _roles(), lanes), 0, "paused in the file and on-chain");
+    lanes[0].lane.remote.feeUSDCents = FEE_USD_CENTS + 1;
+    assertEq(script.checkLanes(_deployment(), _roles(), lanes), 1, "a paused lane's fee is still compared");
+  }
+
+  /// @dev A source the verifier has no signature config for is one drift, and the
+  ///      threshold and signers are not compared.
+  function test_drift_unconfiguredInboundLane() public view {
+    Types.LaneCommittee[] memory lanes = new Types.LaneCommittee[](1);
+    lanes[0] = _inboundLane();
+    lanes[0].lane.source.chainSelector = UNCONFIGURED_SELECTOR;
+    assertEq(script.checkLanes(_deployment(), _roles(), lanes), 1, "unconfigured source is one drift");
+  }
+
+  /// @dev The lane's source declares no committee, which is what an unconfigured source
+  ///      reads back as.
+  function test_drift_unconfiguredInboundLane_noCommitteeDeclared() public view {
+    Types.LaneCommittee[] memory lanes = new Types.LaneCommittee[](1);
+    lanes[0] = _inboundLane();
+    lanes[0].lane.source.chainSelector = UNCONFIGURED_SELECTOR;
+    lanes[0].committee.threshold = 0;
+    lanes[0].committee.signers = new address[](0);
+    assertEq(script.checkLanes(_deployment(), _roles(), lanes), 1, "no committee declared does not match none on-chain");
   }
 
   // ===========================================================================
@@ -536,12 +591,49 @@ contract DriftCheckTest is CommitteeVerifierSetup {
     assertEq(script.checkAll(deployment, _chain(), _roles(), _lanes()), 1, "only the reachability drift");
   }
 
-  function test_reachability_cleanFixtureAndUnrecordedContractsAreNotDrift() public view {
+  function test_reachability_cleanFixtureAndUnrecordedContractsAreNotCodeless() public view {
     Types.Deployment memory deployment = _deployment();
     assertEq(script.checkReachability(deployment), 0, "every recorded contract has code");
     deployment.resolver = address(0);
     deployment.factory = address(0);
     assertEq(script.checkReachability(deployment), 0, "unrecorded is not codeless");
+  }
+
+  // ===========================================================================
+  //  declared in the operator file, absent from the deployment record
+  // ===========================================================================
+
+  /// @dev The resolver's role and implementation checks are skipped, so the missing
+  ///      record entry is the one drift.
+  function test_drift_unrecordedResolver() public view {
+    Types.Deployment memory deployment = _deployment();
+    deployment.resolver = address(0);
+    assertEq(script.checkUnrecorded(deployment, _roles()), 1, "unrecorded resolver is drift");
+    assertEq(script.checkRoles(deployment, _roles()), 0, "resolver roles skipped");
+    assertEq(script.checkResolverImplementations(deployment, _roles(), _lanes()), 0, "resolver maps skipped");
+    assertEq(script.checkAll(deployment, _chain(), _roles(), _lanes()), 1, "only the unrecorded drift");
+  }
+
+  function test_drift_unrecordedFactory() public view {
+    Types.Deployment memory deployment = _deployment();
+    deployment.factory = address(0);
+    assertEq(script.checkUnrecorded(deployment, _roles()), 1, "unrecorded factory is drift");
+    assertEq(script.checkAll(deployment, _chain(), _roles(), _lanes()), 1, "only the unrecorded drift");
+  }
+
+  /// @dev The operator file declares a second verifier that no lane pins and the record
+  ///      does not carry.
+  function test_drift_declaredVerifierNotRecorded() public view {
+    assertEq(script.checkUnrecorded(_deployment(), _rolesBothVerifiers()), 1, "declared, never deployed");
+    assertEq(script.checkAll(_deployment(), _chain(), _rolesBothVerifiers(), _lanes()), 1, "and checkAll counts it");
+  }
+
+  function test_unrecorded_cleanFixtureAndCodelessContractsAreNotUnrecorded() public view {
+    Types.Deployment memory deployment = _deployment();
+    assertEq(script.checkUnrecorded(deployment, _roles()), 0, "everything declared is recorded");
+    deployment.resolver = CODELESS;
+    deployment.factory = CODELESS;
+    assertEq(script.checkUnrecorded(deployment, _roles()), 0, "codeless is not unrecorded");
   }
 
   // ===========================================================================
