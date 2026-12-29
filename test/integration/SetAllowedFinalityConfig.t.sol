@@ -19,6 +19,8 @@ contract SetAllowedFinalityConfigTest is CommitteeVerifierSetup {
   bytes4 internal constant WAIT_FOR_SAFE = FinalityCodec.WAIT_FOR_SAFE_FLAG;
   bytes4 internal constant BLOCK_DEPTH_1 = bytes4(uint32(1));
   bytes4 internal constant SAFE_OR_DEPTH_1 = WAIT_FOR_SAFE | BLOCK_DEPTH_1;
+  uint16 internal constant DEPTH_5 = 5;
+  bytes4 internal constant RESERVED_BIT_AND_DEPTH_5 = bytes4(0x00020005);
 
   function setUp() public override {
     super.setUp();
@@ -81,6 +83,30 @@ contract SetAllowedFinalityConfigTest is CommitteeVerifierSetup {
     script.validateFinalityPolicy(BLOCK_DEPTH_1);
     script.validateFinalityPolicy(WAIT_FOR_SAFE);
     script.validateFinalityPolicy(SAFE_OR_DEPTH_1);
+  }
+
+  // ---- on-chain reserved bits: fatal unless ALLOW_CLEAR_RESERVED_FINALITY_BITS waives it ----
+
+  function test_currentFinality_passesWithoutReservedBits() public {
+    script.validateCurrentFinality(address(verifier));
+    verifier.setAllowedFinalityConfig(SAFE_OR_DEPTH_1);
+    script.validateCurrentFinality(address(verifier));
+  }
+
+  function test_reverts_whenOnChainValueSetsReservedBits() public {
+    verifier.setAllowedFinalityConfig(RESERVED_BIT_AND_DEPTH_5);
+    vm.expectRevert(bytes(script.RESERVED_BITS_ERROR()));
+    script.validateCurrentFinality(address(verifier));
+  }
+
+  function test_allowClearReservedBits_waivesAndTheCallClearsThem() public {
+    verifier.setAllowedFinalityConfig(RESERVED_BIT_AND_DEPTH_5);
+    script.setAllowClearReservedBits(true);
+    script.validateCurrentFinality(address(verifier));
+
+    bytes4 staged = FinalityConfigLib.encode(Types.AllowedFinality({allowSafeTag: false, minBlockDepth: DEPTH_5}));
+    assertTrue(_applyFinality(staged), "apply failed");
+    assertEq(verifier.getAllowedFinalityConfig(), bytes4(uint32(DEPTH_5)), "reserved bits cleared, depth kept");
   }
 
   /// @dev Guards the robust bytes4 parser: a 4-byte hex value must round-trip exactly
