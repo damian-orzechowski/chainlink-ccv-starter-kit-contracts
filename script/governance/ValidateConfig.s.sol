@@ -3,7 +3,6 @@ pragma solidity 0.8.26;
 
 import {BpsConfigLib} from "../../src/lib/BpsConfigLib.sol";
 import {ConfigLib} from "../../src/lib/ConfigLib.sol";
-import {PriceAdapterLib} from "../../src/lib/PriceAdapterLib.sol";
 import {Types} from "../../src/lib/Types.sol";
 import {Script} from "forge-std/Script.sol";
 import {Vm} from "forge-std/Vm.sol";
@@ -17,8 +16,9 @@ import {console2} from "forge-std/console2.sol";
 ///         committee for it, no two lanes declare the same direction, a bidirectional
 ///         pair agrees on the tag and mirrors its selectors, every recorded resolver used
 ///         the repo-wide resolverSalt, every verifier and resolver roles entry names a
-///         non-zero feeAggregator, every recorded price adapter is still declared with
-///         the args it was built from). One [PASS]/[FAIL] line per file, no RPC.
+///         non-zero feeAggregator, every pricedTokens entry is well formed, on a bps
+///         verifier, and its adapter address is in the deployment record). One
+///         [PASS]/[FAIL] line per file, no RPC.
 /// @dev The action scripts parse lazily — a broken file surfaces only when the first
 ///      script touches it, possibly mid-ceremony. This runs the same parses up front.
 ///
@@ -102,34 +102,52 @@ contract BpsConfigLoader {
     BpsConfigLib.LaneBpsFee memory lane = BpsConfigLib.readLaneBpsFeeByPath(path);
     declared = BpsConfigLib.isDeclared(lane.fee);
     if (declared) {
-      BpsConfigLib.requireBpsTargetIfDeclared(lane.sourceAlias, lane.versionTag, string.concat("lane ", lane.laneName));
+      BpsConfigLib.requireBpsTargetIfDeclared(
+        ConfigLib.readDeploymentOrEmpty(lane.sourceAlias), lane.versionTag, string.concat("lane ", lane.laneName)
+      );
     }
   }
 
-  /// @notice Each verifier entry's `requireAllTokensPriced`, same target rule.
+  /// @notice Checks the operator file at `path` against the chain's deployment record,
+  ///         or against an empty record when the chain has none yet. The record is read
+  ///         only when an entry declares `requireAllTokensPriced` or `pricedTokens`.
   function checkOperator(
     string calldata path,
     string calldata aliasName
   ) external view {
     BpsConfigLib.VerifierBpsPolicy[] memory policies = BpsConfigLib.readVerifierPoliciesByPath(path);
     for (uint256 i = 0; i < policies.length; ++i) {
-      if (!policies[i].requireAllTokensPriced) continue;
-      BpsConfigLib.requireBpsTargetIfDeclared(aliasName, policies[i].versionTag, "requireAllTokensPriced");
+      if (policies[i].requireAllTokensPriced || policies[i].pricedTokens.length != 0) {
+        _checkPolicies(policies, ConfigLib.readDeploymentOrEmpty(aliasName));
+        return;
+      }
     }
   }
 
-  /// @notice `priceAdapters[]` vs the adapters recorded in config/deployments/<alias>.json:
-  ///         an adapter cannot change after deploy, so a declaration that no longer matches
-  ///         its record has silently stopped describing the chain.
-  function checkPriceAdapters(
+  /// @notice Checks the operator file at `path` against `deployment`.
+  function checkOperatorAgainst(
     string calldata path,
-    string calldata aliasName
+    Types.Deployment calldata deployment
   ) external view {
-    Types.Deployment memory deployment = ConfigLib.readDeploymentOrEmpty(aliasName);
-    if (deployment.priceAdapters.length == 0) return;
-    string memory err =
-      PriceAdapterLib.declaredVsRecordedError(ConfigLib.readOperatorByPath(path).priceAdapters, deployment);
-    require(bytes(err).length == 0, err);
+    _checkPolicies(BpsConfigLib.readVerifierPoliciesByPath(path), deployment);
+  }
+
+  /// @dev Each verifier entry's `requireAllTokensPriced` and `pricedTokens` (shape
+  ///      enforced by the loader), same target rule. Each `pricedTokens` adapter address
+  ///      must be in `deployment`, recorded for the same token.
+  function _checkPolicies(
+    BpsConfigLib.VerifierBpsPolicy[] memory policies,
+    Types.Deployment memory deployment
+  ) private pure {
+    for (uint256 i = 0; i < policies.length; ++i) {
+      if (policies[i].requireAllTokensPriced) {
+        BpsConfigLib.requireBpsTargetIfDeclared(deployment, policies[i].versionTag, "requireAllTokensPriced");
+      }
+      if (policies[i].pricedTokens.length != 0) {
+        BpsConfigLib.requireBpsTargetIfDeclared(deployment, policies[i].versionTag, "pricedTokens");
+        BpsConfigLib.requireRecordedAdapters(deployment, policies[i].pricedTokens);
+      }
+    }
   }
 }
 
@@ -165,7 +183,7 @@ contract ValidateConfig is Script {
 
     _checkOperatorFile();
     _checkChains();
-    _checkOperator();
+    _checkOperator(_realJsonFiles(OPERATOR_DIR));
     _checkLanes();
     _checkDeployments();
 
@@ -227,8 +245,25 @@ contract ValidateConfig is Script {
     }
   }
 
-  function _checkOperator() private {
-    string[] memory paths = _realJsonFiles(OPERATOR_DIR);
+  /// @notice The operator-file check alone, on the files the caller supplies, with the
+  ///         zero-feeAggregator waiver on or off.
+  /// @dev Reverts `ValidationFailed` like `run()` when any file fails.
+  function checkOperator(
+    string[] memory paths,
+    bool allowZeroFeeAggregator
+  ) external {
+    s_loader = new ConfigLoader();
+    vm.allowCheatcodes(address(s_loader));
+    s_bpsLoader = new BpsConfigLoader();
+    vm.allowCheatcodes(address(s_bpsLoader));
+    s_allowZeroFeeAggregator = allowZeroFeeAggregator;
+    _checkOperator(paths);
+    if (s_failures > 0) revert ValidationFailed(s_failures);
+  }
+
+  function _checkOperator(
+    string[] memory paths
+  ) private {
     for (uint256 i = 0; i < paths.length; ++i) {
       string memory aliasName = _basename(paths[i]);
       string memory rel = string.concat(OPERATOR_DIR, aliasName, ".json");
@@ -246,6 +281,7 @@ contract ValidateConfig is Script {
           );
         } else if (bytes(zeroFeeAggregators).length != 0) {
           _pass(rel, string.concat("WARN zero ", zeroFeeAggregators, ", waived by ALLOW_ZERO_FEE_AGGREGATOR"));
+          _checkOperatorBps(rel, paths[i], aliasName);
         } else {
           _pass(rel, "");
           _checkOperatorBps(rel, paths[i], aliasName);
@@ -430,13 +466,7 @@ contract ValidateConfig is Script {
     catch Error(string memory reason) {
       _fail(rel, reason);
     } catch {
-      _fail(rel, "requireAllTokensPriced malformed");
-    }
-    try s_bpsLoader.checkPriceAdapters(path, aliasName) {}
-    catch Error(string memory reason) {
-      _fail(rel, reason);
-    } catch {
-      _fail(rel, "priceAdapters could not be compared with the deployment record");
+      _fail(rel, "requireAllTokensPriced or pricedTokens malformed");
     }
   }
 

@@ -10,194 +10,109 @@ import {IPriceAdapter} from "../../src/price-adapters/IPriceAdapter.sol";
 import {console2} from "forge-std/console2.sol";
 
 /// @title RemovePriceAdapter
-/// @notice Retires the price adapter for one token on a chain: unregisters it on every
-///         recorded BpsFeeCommitteeVerifier that still points at it
-///         (`setPriceAdapter(token, address(0))`), then drops its entry from
-///         config/deployments/<alias>.json. The adapter itself stays deployed (it is
-///         ownerless and has nothing to switch off); its address is logged.
-/// @dev Config first: refuses while config/operator/chains/<alias>.json still declares the
-///      token. Deleting that entry is the intent; `make validate-config` then fails (a
-///      recorded token no longer declared) until this script has run.
-/// @dev Every bps verifier, not one tag: the record is per chain and apply-bps-config
-///      registers every recorded adapter on every bps verifier, so a token unregistered
-///      on one verifier only would be re-registered by the next apply.
-/// @dev The record follows the chain: it is dropped only once no bps verifier points at
-///      the adapter. EOA mode broadcasts and drops it in the same run. SAFE mode only
-///      writes the batch, so the record (and DriftCheck's view of the token) stays until
-///      the batch executes; re-run then, and it stages nothing and drops the record.
+/// @notice Stops ONE BpsFeeCommitteeVerifier (CHAIN + TAG) pricing one token:
+///         `setPriceAdapter(token, address(0))`, staged only while the verifier still has
+///         an adapter for it, so a re-run is a no-op. The adapter itself stays deployed
+///         (it is ownerless and has nothing to switch off) and stays in
+///         config/deployments/<alias>.json, which only the deploy scripts write.
+/// @dev Config first: refuses while the verifier entry's `pricedTokens` in
+///      config/operator/chains/<alias>.json still lists the token. Deleting that entry is
+///      the intent: apply-bps-config stops registering the adapter, and DriftCheck reports
+///      the verifier until the call staged here is on chain.
 /// @dev Refuses to unregister on a verifier with requireAllTokensPriced on: getFee would
 ///      revert for every message carrying the token, blocking it on that verifier's
 ///      lanes. ALLOW_UNPRICED=true overrides (e.g. the token is being delisted).
 ///
 /// Usage:
 ///   OUTPUT_MODE=SAFE forge script script/configure/RemovePriceAdapter.s.sol \
-///     --sig "run(string,address)" sepolia <token> --rpc-url $SEPOLIA_RPC_URL
+///     --sig "run(string,bytes4,address)" sepolia 0x00020001 <token> --rpc-url $SEPOLIA_RPC_URL
 ///   (EOA path: OUTPUT_MODE=EOA + --broadcast --aws)
 contract RemovePriceAdapter is BaseScript {
   function run(
     string calldata chainAlias,
+    bytes4 versionTag,
     address token
   ) external {
+    require(versionTag != bytes4(0), "RemovePriceAdapter: versionTag cannot be zero");
     require(token != address(0), "RemovePriceAdapter: token must be non-zero");
     _initOutput(chainAlias);
 
     Types.Deployment memory deployment = ConfigLib.readDeployment(chainAlias);
-    requireUndeclared(ConfigLib.readOperator(chainAlias), chainAlias, token);
-    for (uint256 i = 0; i < deployment.verifiers.length; ++i) {
-      if (!BpsConfigLib.isBpsVerifier(deployment.verifiers[i])) continue;
-      _assertReachable(
-        deployment.verifiers[i].addr,
-        string.concat("bps verifier ", ConfigLib.tagToString(deployment.verifiers[i].versionTag))
-      );
-    }
+    BpsConfigLib.requireBpsVerifier(deployment, versionTag);
+    address verifier = ConfigLib.verifierByTag(deployment, versionTag);
+    _assertReachable(verifier, "verifier");
+    requireUndeclared(BpsConfigLib.readVerifierPolicies(chainAlias), chainAlias, versionTag, token);
 
-    address recorded = ConfigLib.priceAdapterByToken(deployment, token);
     console2.log("[RemovePriceAdapter] chain:", chainAlias);
+    console2.log("  versionTag:", ConfigLib.tagToString(versionTag));
+    console2.log("  target verifier:", verifier);
     console2.log("  token:", token);
-    console2.log("  recorded adapter:", recorded);
 
-    Call[] memory calls = callsFor(deployment, token, vm.envOr("ALLOW_UNPRICED", false));
-    require(
-      calls.length != 0 || recorded != address(0),
+    Call[] memory calls = callsFor(verifier, token, vm.envOr("ALLOW_UNPRICED", false));
+    if (calls.length != 0 && outputMode == OutputMode.SAFE) requireExecutorIsCurrentOwner(verifier, outputSafeAddress);
+    _stageMany(calls);
+    _flush(
       string.concat(
-        "RemovePriceAdapter: nothing to remove - no adapter is recorded for token ",
-        vm.toString(token),
-        " on ",
-        chainAlias,
-        " and no bps verifier has one registered"
+        "remove-price-adapter-", chainAlias, "-", ConfigLib.tagToString(versionTag), "-", vm.toString(token)
       )
     );
-    if (outputMode == OutputMode.SAFE) {
-      for (uint256 i = 0; i < calls.length; ++i) {
-        requireExecutorIsCurrentOwner(calls[i].to, outputSafeAddress);
-      }
-    }
-    _stageMany(calls);
-    _flush(string.concat("remove-price-adapter-", chainAlias, "-", vm.toString(token)));
-
-    _dropRecordIfUnregistered(deployment, token, recorded);
   }
 
-  /// @notice One setPriceAdapter(token, 0) per recorded bps verifier that still has an
-  ///         adapter for `token`; empty once none does.
+  /// @notice setPriceAdapter(token, 0) while `verifier` still has an adapter for `token`;
+  ///         empty once it does not.
   function callsFor(
-    Types.Deployment memory deployment,
+    address verifier,
     address token,
     bool allowUnpriced
   ) public view returns (Call[] memory calls) {
-    calls = new Call[](deployment.verifiers.length);
-    uint256 n = 0;
-    for (uint256 i = 0; i < deployment.verifiers.length; ++i) {
-      Types.VerifierDeployment memory entry = deployment.verifiers[i];
-      if (!BpsConfigLib.isBpsVerifier(entry)) continue;
-      BpsFeeCommitteeVerifier bps = BpsFeeCommitteeVerifier(entry.addr);
-      address current = address(bps.getPriceAdapter(token));
-      string memory tag = ConfigLib.tagToString(entry.versionTag);
-      if (current == address(0)) {
-        console2.log(string.concat("[RemovePriceAdapter] verifier ", tag, " UNCHANGED: no adapter registered"));
-        continue;
-      }
-      require(
-        allowUnpriced || !bps.requireAllTokensPriced(),
-        string.concat(
-          "RemovePriceAdapter: verifier ",
-          tag,
-          " has requireAllTokensPriced on - unregistering ",
-          vm.toString(token),
-          " makes getFee revert for every message carrying it; set ALLOW_UNPRICED=true to proceed anyway"
-        )
+    BpsFeeCommitteeVerifier bps = BpsFeeCommitteeVerifier(verifier);
+    address current = address(bps.getPriceAdapter(token));
+    if (current == address(0)) {
+      console2.log("[RemovePriceAdapter] nothing to do: the verifier has no adapter registered for the token");
+      return calls;
+    }
+    bool strict = bps.requireAllTokensPriced();
+    require(
+      allowUnpriced || !strict,
+      string.concat(
+        "RemovePriceAdapter: the verifier has requireAllTokensPriced on - unregistering ",
+        vm.toString(token),
+        " makes getFee revert for every message carrying it; set ALLOW_UNPRICED=true to proceed anyway"
+      )
+    );
+    if (strict) {
+      console2.log(
+        "  WARN requireAllTokensPriced is on: getFee will revert for messages carrying the token, waived by ALLOW_UNPRICED"
       );
-      console2.log(string.concat("[RemovePriceAdapter] verifier ", tag, " STAGED: unregister adapter"), current);
-      calls[n++] = Call({
-        to: entry.addr,
-        value: 0,
-        data: abi.encodeCall(BpsFeeCommitteeVerifier.setPriceAdapter, (token, IPriceAdapter(address(0))))
-      });
     }
-    assembly {
-      mstore(calls, n)
-    }
+    console2.log("[RemovePriceAdapter] STAGED: unregister adapter", current);
+    calls = new Call[](1);
+    calls[0] = Call({
+      to: verifier,
+      value: 0,
+      data: abi.encodeCall(BpsFeeCommitteeVerifier.setPriceAdapter, (token, IPriceAdapter(address(0))))
+    });
   }
 
-  /// @notice Reverts while the operator file still declares `token`: the declaration is
-  ///         the intent, so it goes first.
+  /// @notice Reverts while the verifier entry for `versionTag` still lists `token` in its
+  ///         `pricedTokens`: the declaration is the intent, so it goes first.
   function requireUndeclared(
-    Types.OperatorConfig memory operator,
+    BpsConfigLib.VerifierBpsPolicy[] memory policies,
     string memory chainAlias,
+    bytes4 versionTag,
     address token
   ) public pure {
-    for (uint256 i = 0; i < operator.priceAdapters.length; ++i) {
-      require(
-        operator.priceAdapters[i].token != token,
-        string.concat(
-          "RemovePriceAdapter: ",
-          ConfigLib.operatorPath(chainAlias),
-          " still declares a priceAdapters entry for token ",
-          vm.toString(token),
-          " - delete it first (config is the intent this script applies)"
-        )
-      );
-    }
-  }
-
-  /// @notice The record follows the chain: drop the entry only when there is one and no
-  ///         bps verifier points at an adapter for `token` any more.
-  function shouldDropRecord(
-    Types.Deployment memory deployment,
-    address token
-  ) public view returns (bool) {
-    return ConfigLib.priceAdapterByToken(deployment, token) != address(0) && !stillRegistered(deployment, token);
-  }
-
-  /// @notice True while any recorded bps verifier still has an adapter for `token`.
-  function stillRegistered(
-    Types.Deployment memory deployment,
-    address token
-  ) public view returns (bool registered) {
-    for (uint256 i = 0; i < deployment.verifiers.length; ++i) {
-      if (!BpsConfigLib.isBpsVerifier(deployment.verifiers[i])) continue;
-      registered = address(BpsFeeCommitteeVerifier(deployment.verifiers[i].addr).getPriceAdapter(token)) != address(0);
-      if (registered) return registered;
-    }
-  }
-
-  /// @notice `deployment` without its `priceAdapters` entry for `token` (order kept).
-  function withoutAdapter(
-    Types.Deployment memory deployment,
-    address token
-  ) public pure returns (Types.Deployment memory) {
-    Types.PriceAdapterDeployment[] memory kept = new Types.PriceAdapterDeployment[](deployment.priceAdapters.length);
-    uint256 n = 0;
-    for (uint256 i = 0; i < deployment.priceAdapters.length; ++i) {
-      if (deployment.priceAdapters[i].args.token != token) kept[n++] = deployment.priceAdapters[i];
-    }
-    assembly {
-      mstore(kept, n)
-    }
-    deployment.priceAdapters = kept;
-    return deployment;
-  }
-
-  function _dropRecordIfUnregistered(
-    Types.Deployment memory deployment,
-    address token,
-    address recorded
-  ) private {
-    if (recorded == address(0)) {
-      console2.log("[RemovePriceAdapter] no record entry to drop");
-      return;
-    }
-    if (!shouldDropRecord(deployment, token)) {
-      console2.log(
-        "[RemovePriceAdapter] record KEPT until the batch executes on chain - re-run this command afterwards to drop it"
-      );
-      return;
-    }
-    if (ConfigLib.isDryRun()) {
-      console2.log("  DRY RUN: record NOT written - re-run with --broadcast");
-      return;
-    }
-    ConfigLib.writeDeployment(withoutAdapter(deployment, token));
-    console2.log("[RemovePriceAdapter] record entry dropped; the adapter stays deployed at:", recorded);
+    require(
+      BpsConfigLib.adapterFor(BpsConfigLib.pricedTokensFor(policies, versionTag), token) == address(0),
+      string.concat(
+        "RemovePriceAdapter: ",
+        ConfigLib.operatorPath(chainAlias),
+        " still lists token ",
+        vm.toString(token),
+        " in pricedTokens of verifier ",
+        ConfigLib.tagToString(versionTag),
+        " - delete it first (config is the intent this script applies)"
+      )
+    );
   }
 }

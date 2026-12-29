@@ -20,12 +20,13 @@ import {console2} from "forge-std/console2.sol";
 /// @dev Adapters are ownerless and immutable: the declared entry IS the configuration,
 ///      passed to the constructor as-is. Changing a feed or a staleness bound means
 ///      editing the entry and deploying a new adapter. A token already on record reverts;
-///      ALLOW_ADAPTER_REPLACE=true replaces that entry (the old adapter stays deployed,
-///      unused once the verifier is re-pointed at the new one).
+///      ALLOW_ADDITIONAL_ADAPTER=true deploys another adapter for it and appends it to the
+///      record. Earlier adapters stay on record: the record lists every adapter deployed.
 ///
 /// @dev Deploying does NOT register the adapter on any verifier: `make apply-bps-config`
-///      (ApplyBpsFeeConfig, run by the BpsFeeCommitteeVerifier owner) registers every
-///      recorded adapter afterwards. `make remove-price-adapter` retires one.
+///      (ApplyBpsFeeConfig, run by the BpsFeeCommitteeVerifier owner) registers the
+///      adapters a verifier entry lists under `pricedTokens`. `make remove-price-adapter`
+///      retires one.
 ///
 /// @dev The constructors already reject zero addresses, out-of-range staleness / grace
 ///      periods and non-18-decimal tokens. This script adds one post-deploy price read
@@ -60,10 +61,11 @@ contract DeployPriceAdapter is Script {
     _logArgs(config);
     _smokeRead(adapter);
 
-    _recordAdapter(deployment, record, vm.envOr("ALLOW_ADAPTER_REPLACE", false));
+    _recordAdapter(deployment, record, vm.envOr("ALLOW_ADDITIONAL_ADAPTER", false));
+    console2.log("  next: list { token, adapter } under pricedTokens of each bps verifier entry that prices the token,");
     console2.log(
       string.concat(
-        "  next: make apply-bps-config CHAIN=", chainAlias, " TAG=<bps verifier tag> (as its owner) registers it"
+        "  then make apply-bps-config CHAIN=", chainAlias, " TAG=<bps verifier tag> (as its owner) registers it"
       )
     );
     if (ConfigLib.isDryRun()) {
@@ -136,31 +138,25 @@ contract DeployPriceAdapter is Script {
     }
   }
 
-  /// @dev Appends the entry; a token already on record means this run would silently
-  ///      orphan the previous adapter, so it reverts unless explicitly waived.
+  /// @dev Appends the entry. A token already on record reverts unless explicitly waived.
   function _recordAdapter(
     Types.Deployment memory deployment,
     Types.PriceAdapterDeployment memory record,
-    bool allowReplace
+    bool allowAdditional
   ) internal pure {
-    address previous = ConfigLib.priceAdapterByToken(deployment, record.args.token);
-    if (previous != address(0)) {
+    if (ConfigLib.hasPriceAdapterFor(deployment, record.args.token)) {
       require(
-        allowReplace,
+        allowAdditional,
         string.concat(
           "DeployPriceAdapter: a price adapter for token ",
           vm.toString(record.args.token),
           " is already recorded for ",
           deployment.aliasName,
-          " - set ALLOW_ADAPTER_REPLACE=true to replace it"
+          " - set ALLOW_ADDITIONAL_ADAPTER=true to deploy another"
         )
       );
-      console2.log("  WARN replacing recorded adapter for token (ALLOW_ADAPTER_REPLACE):", record.args.token);
-      console2.log("  WARN previous adapter is dropped from the record:", previous);
-      for (uint256 i = 0; i < deployment.priceAdapters.length; ++i) {
-        if (deployment.priceAdapters[i].args.token == record.args.token) deployment.priceAdapters[i] = record;
-      }
-      return;
+      console2.log("  WARN another adapter recorded for token (ALLOW_ADDITIONAL_ADAPTER):", record.args.token);
+      console2.log("  WARN adapters already recorded for the token stay on record");
     }
 
     Types.PriceAdapterDeployment[] memory extended =

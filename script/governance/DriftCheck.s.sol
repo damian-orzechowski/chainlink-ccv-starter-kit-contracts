@@ -501,13 +501,16 @@ contract DriftCheck is Script {
   }
 
   /// @notice The bps-only state of every recorded BpsFeeCommitteeVerifier vs config:
-  ///         requireAllTokensPriced vs its verifier entry, each recorded price adapter vs
-  ///         the verifier's token -> adapter mapping, and each lane leaving this chain
-  ///         under its tag vs the fee config keyed by the lane's destination. An absent
-  ///         `bpsFeeConfig` / `requireAllTokensPriced` expects the contract default.
-  /// @dev The token -> adapter mapping cannot be enumerated on-chain, so only tokens the
-  ///      record knows are compared. Bps settings declared for a verifier the record says
-  ///      is a stock CommitteeVerifier can never be applied, so they count as drift too.
+  ///         requireAllTokensPriced vs its verifier entry, each `pricedTokens` entry vs the
+  ///         verifier's token -> adapter mapping, and each lane leaving this chain under
+  ///         its tag vs the fee config keyed by the lane's destination. An absent
+  ///         `bpsFeeConfig` / `requireAllTokensPriced` / `pricedTokens` expects the
+  ///         contract default.
+  /// @dev The token -> adapter mapping cannot be enumerated on-chain, so beyond the tokens
+  ///      an entry lists, only tokens the record has an adapter for are compared: one the
+  ///      entry does not list is expected to have no adapter on that verifier. Bps
+  ///      settings declared for a verifier the record says is a stock CommitteeVerifier
+  ///      can never be applied, so they count as drift too.
   function checkBpsFees(
     Types.Deployment memory deployment,
     BpsConfigLib.LaneBpsFee[] memory laneFees,
@@ -517,9 +520,12 @@ contract DriftCheck is Script {
       Types.VerifierDeployment memory entry = deployment.verifiers[i];
       string memory prefix = string.concat("verifier ", ConfigLib.tagToString(entry.versionTag), " ");
       bool declaredRequireAll = BpsConfigLib.requireAllTokensPricedFor(policies, entry.versionTag);
+      BpsConfigLib.PricedToken[] memory priced = BpsConfigLib.pricedTokensFor(policies, entry.versionTag);
 
       if (!BpsConfigLib.isBpsVerifier(entry)) {
-        drift += _bpsDeclaredOnStockVerifier(deployment.aliasName, entry.versionTag, declaredRequireAll, laneFees);
+        drift += _bpsDeclaredOnStockVerifier(
+          deployment.aliasName, entry.versionTag, declaredRequireAll, priced.length != 0, laneFees
+        );
         continue;
       }
 
@@ -529,11 +535,20 @@ contract DriftCheck is Script {
         string.concat(prefix, "requireAllTokensPriced"), declaredRequireAll, bps.requireAllTokensPriced()
       );
 
+      for (uint256 j = 0; j < priced.length; ++j) {
+        drift += _diffAddress(
+          string.concat(prefix, "price adapter for token ", vm.toString(priced[j].token)),
+          priced[j].adapter,
+          address(bps.getPriceAdapter(priced[j].token))
+        );
+      }
       for (uint256 j = 0; j < deployment.priceAdapters.length; ++j) {
         address token = deployment.priceAdapters[j].args.token;
+        if (ConfigLib.priceAdapterTokenSeenBefore(deployment, j)) continue;
+        if (BpsConfigLib.adapterFor(priced, token) != address(0)) continue;
         drift += _diffAddress(
-          string.concat(prefix, "price adapter for token ", vm.toString(token)),
-          deployment.priceAdapters[j].addr,
+          string.concat(prefix, "price adapter for token not in pricedTokens ", vm.toString(token)),
+          address(0),
           address(bps.getPriceAdapter(token))
         );
       }
@@ -596,12 +611,17 @@ contract DriftCheck is Script {
     string memory chainAlias,
     bytes4 tag,
     bool declaredRequireAll,
+    bool declaredPricedTokens,
     BpsConfigLib.LaneBpsFee[] memory laneFees
   ) private pure returns (uint256 drift) {
     string memory suffix =
       string.concat(" - verifier ", ConfigLib.tagToString(tag), " is not a BpsFeeCommitteeVerifier");
     if (declaredRequireAll) {
       console2.log(string.concat("DRIFT_DETECTED requireAllTokensPriced declared", suffix));
+      ++drift;
+    }
+    if (declaredPricedTokens) {
+      console2.log(string.concat("DRIFT_DETECTED pricedTokens declared", suffix));
       ++drift;
     }
     for (uint256 j = 0; j < laneFees.length; ++j) {
