@@ -7,6 +7,7 @@ import {BpsConfigLib} from "../../src/lib/BpsConfigLib.sol";
 import {ConfigLib} from "../../src/lib/ConfigLib.sol";
 import {FinalityConfigLib} from "../../src/lib/FinalityConfigLib.sol";
 import {PriceAdapterLib} from "../../src/lib/PriceAdapterLib.sol";
+import {ResolverMapLib} from "../../src/lib/ResolverMapLib.sol";
 import {Types} from "../../src/lib/Types.sol";
 import {CREATE2Factory} from "@chainlink/contracts-ccip/contracts/CREATE2Factory.sol";
 import {CommitteeVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/CommitteeVerifier.sol";
@@ -49,11 +50,11 @@ import {console2} from "forge-std/console2.sol";
 ///        - remote chain cfg  -> SOURCE verifier, keyed by DEST selector
 ///          (`getRemoteChainConfig(remoteChainSelector)`)
 ///        - outbound impl     -> SOURCE resolver, keyed by DEST selector
-///        - inbound impl      -> LOCAL resolver,  keyed by each recorded verifier's versionTag
+///        - inbound impl      -> LOCAL resolver,  keyed by each declared verifier's versionTag
 ///
 /// @dev Verifier-scoped checks run per RECORDED VERIFIER (`deployments/<alias>.json`
 ///      `verifiers` array), and the resolver maps are compared CLOSED-WORLD: an on-chain
-///      inbound registration whose tag is not in the record is drift (a registered
+///      inbound registration whose tag the operator file does not declare is drift (a registered
 ///      inbound verifier is attack surface), as is an outbound entry no lane declares.
 ///      Each recorded verifier's signature configs are compared CLOSED-WORLD too
 ///      (`getAllSignatureConfigs()`): a committee for a source selector no lane declares
@@ -416,104 +417,90 @@ contract DriftCheck is Script {
     return 1;
   }
 
-  /// @notice Resolver inbound/outbound implementation maps vs deployments + lanes,
+  /// @notice Resolver inbound/outbound implementation maps vs the operator file + lanes,
   ///         compared CLOSED-WORLD in both directions.
-  /// @dev Inbound must equal exactly the recorded verifiers: a recorded tag missing
-  ///      on-chain is drift, and an on-chain tag missing from the record is drift too —
-  ///      an unknown registered inbound verifier is attack surface, not slack. Outbound
-  ///      is derived from lanes (dest selector -> verifier of the lane's versionTag),
-  ///      mirroring what `ApplyInbound/OutboundImplementationUpdates` stage; an on-chain
-  ///      outbound entry no lane declares is drift for the same reason.
+  /// @dev Both maps come from `ResolverMapLib`, which `ApplyInbound/OutboundImplementationUpdates`
+  ///      stage from. Inbound must equal exactly the operator file's `verifiers[]` tags, each
+  ///      mapped to its recorded verifier: a declared tag missing on-chain is drift, and an
+  ///      on-chain tag no entry declares is drift too. A declared tag with no recorded
+  ///      verifier is skipped here: `checkUnrecorded` reports it.
+  ///      Outbound is derived from lanes (dest selector -> verifier of the lane's
+  ///      versionTag); an on-chain outbound entry no lane declares is drift.
   function checkResolverImplementations(
     Types.Deployment memory deployment,
     Types.OperatorConfig memory operator,
     Types.LaneCommittee[] memory lanes
   ) public view returns (uint256 drift) {
     if (!_hasCode(deployment.resolver)) return 0; // reported by checkUnrecorded or checkReachability
-    VersionedVerifierResolver resolver = VersionedVerifierResolver(deployment.resolver);
 
-    // ---- inbound: recorded entries -> on-chain ----
-    VersionedVerifierResolver.InboundImplementationArgs[] memory inbound = resolver.getAllInboundImplementations();
-    for (uint256 i = 0; i < deployment.verifiers.length; ++i) {
-      address inboundImplementation = address(0);
-      for (uint256 j = 0; j < inbound.length; ++j) {
-        if (inbound[j].version == deployment.verifiers[i].versionTag) inboundImplementation = inbound[j].verifier;
-      }
-      drift += _diffAddress(
-        string.concat(
-          "resolver inbound impl for versionTag ", ConfigLib.tagToString(deployment.verifiers[i].versionTag)
-        ),
-        deployment.verifiers[i].addr,
-        inboundImplementation
-      );
-    }
-
-    // ---- inbound: on-chain -> recorded entries ----
+    // ---- inbound: operator file verifiers[] <-> on-chain ----
+    ResolverMapLib.InboundEntry[] memory inbound = ResolverMapLib.inbound(deployment, operator);
     for (uint256 i = 0; i < inbound.length; ++i) {
-      if (!ConfigLib.hasVerifierTag(deployment, inbound[i].version)) {
+      string memory tag = ConfigLib.tagToString(inbound[i].version);
+      if (!inbound[i].declared) {
         console2.log(
           string.concat(
-            "DRIFT_DETECTED resolver inbound impl for UNRECORDED versionTag ",
-            ConfigLib.tagToString(inbound[i].version),
-            " (unknown registered verifier)"
+            "DRIFT_DETECTED resolver inbound impl for UNDECLARED versionTag ",
+            tag,
+            " (no verifiers[] entry in config/operator/chains/",
+            operator.aliasName,
+            ".json) - add the entry, or remove the mapping: delete its deployment record entry if it has one, then run REMOVE_UNDECLARED_INBOUND_IMPLEMENTATIONS=true make apply-inbound CHAIN=",
+            operator.aliasName
           )
         );
-        console2.log("  actual:", inbound[i].verifier);
+        console2.log("  actual:", inbound[i].actual);
         ++drift;
+      } else if (!inbound[i].recorded) {
+        continue; // reported by checkUnrecorded
+      } else {
+        drift += _diffAddress(
+          string.concat("resolver inbound impl for versionTag ", tag), inbound[i].expected, inbound[i].actual
+        );
       }
     }
 
-    // ---- outbound: lanes -> on-chain ----
-    VersionedVerifierResolver.OutboundImplementationArgs[] memory outbound = resolver.getAllOutboundImplementations();
-    for (uint256 i = 0; i < lanes.length; ++i) {
-      Types.LaneConfig memory lane = lanes[i].lane;
-      if (!_stringsEqual(lane.source.aliasName, operator.aliasName)) continue;
-
-      if (!ConfigLib.hasVerifierTag(deployment, lane.versionTag)) {
+    // ---- outbound: lanes <-> on-chain ----
+    ResolverMapLib.OutboundEntry[] memory outbound =
+      ResolverMapLib.outbound(deployment, _laneConfigs(lanes), operator.aliasName);
+    for (uint256 i = 0; i < outbound.length; ++i) {
+      if (!outbound[i].declared) {
+        console2.log(
+          string.concat(
+            "DRIFT_DETECTED resolver outbound impl for a dest selector no lane declares - remove it: REMOVE_UNDECLARED_OUTBOUND_IMPLEMENTATIONS=true make apply-outbound CHAIN=",
+            operator.aliasName
+          )
+        );
+        console2.log("  dest selector:", outbound[i].destChainSelector);
+        console2.log("  actual:", outbound[i].actual);
+        ++drift;
+      } else if (!outbound[i].recorded) {
         console2.log(
           string.concat(
             "DRIFT_DETECTED lane ",
-            lane.name,
+            outbound[i].lane,
             " versionTag ",
-            ConfigLib.tagToString(lane.versionTag),
+            ConfigLib.tagToString(outbound[i].versionTag),
             " has no recorded verifier - run: make deploy-verifier CHAIN=",
             operator.aliasName,
             " TAG=",
-            ConfigLib.tagToString(lane.versionTag)
+            ConfigLib.tagToString(outbound[i].versionTag)
           )
         );
         ++drift;
-        continue;
+      } else {
+        drift += _diffAddress(
+          string.concat("resolver outbound impl for lane ", outbound[i].lane), outbound[i].expected, outbound[i].actual
+        );
       }
-
-      address outboundImplementation = address(0);
-      for (uint256 j = 0; j < outbound.length; ++j) {
-        if (outbound[j].destChainSelector == lane.dest.chainSelector) {
-          outboundImplementation = outbound[j].verifier;
-        }
-      }
-      drift += _diffAddress(
-        string.concat("resolver outbound impl for lane ", lane.name),
-        ConfigLib.verifierByTag(deployment, lane.versionTag),
-        outboundImplementation
-      );
     }
+  }
 
-    // ---- outbound: on-chain -> lanes ----
-    for (uint256 i = 0; i < outbound.length; ++i) {
-      bool declared = false;
-      for (uint256 j = 0; j < lanes.length; ++j) {
-        if (
-          _stringsEqual(lanes[j].lane.source.aliasName, operator.aliasName)
-            && lanes[j].lane.dest.chainSelector == outbound[i].destChainSelector
-        ) declared = true;
-      }
-      if (!declared) {
-        console2.log("DRIFT_DETECTED resolver outbound impl for a dest selector no lane declares");
-        console2.log("  dest selector:", outbound[i].destChainSelector);
-        console2.log("  actual:", outbound[i].verifier);
-        ++drift;
-      }
+  function _laneConfigs(
+    Types.LaneCommittee[] memory lanes
+  ) private pure returns (Types.LaneConfig[] memory configs) {
+    configs = new Types.LaneConfig[](lanes.length);
+    for (uint256 i = 0; i < lanes.length; ++i) {
+      configs[i] = lanes[i].lane;
     }
   }
 

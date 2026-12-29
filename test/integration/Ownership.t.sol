@@ -408,13 +408,6 @@ contract OwnershipTest is CommitteeVerifierSetup {
     operator.verifiers[0].roles.storageLocationsAdmin = storageLocationsAdmin;
   }
 
-  function _batchPath(
-    string memory outputAlias,
-    string memory name
-  ) internal pure returns (string memory) {
-    return string.concat("out/safe/", outputAlias, "/", name, ".json");
-  }
-
   /// @dev transferOwnership(currentOwner) reverts CannotTransferToSelf, so a batch for it
   ///      is dead on arrival. The run must skip, and clear the stale batch an earlier run
   ///      left. The executor here is NOT the owner: the skip comes before that preflight.
