@@ -90,11 +90,29 @@ aliases() {
 # Indexing a non-object errors in jq and yields empty output, which would render a page of
 # blank cells and still exit 0. Check every record's shape once, up front.
 for n in $(aliases); do
-    if ! jq -e '(.factory | type == "object") and (.resolver | type == "object") and (.verifiers | type == "array")' \
+    if ! jq -e -L script/config 'include "core-fields";
+        def opt(f): . == null or f;
+        (.factory | type == "object") and (.resolver | type == "object") and (.verifiers | type == "array")
+        and (.factory.address | opt(hex(40))) and (.resolver.address | opt(hex(40)))
+        and (.resolver.salt | opt(hex(64)))
+        and all(.verifiers[]; (.versionTag | hex(8)) and (.address | opt(hex(40)))
+            and (.args.rmn | opt(hex(40)))
+            and ((.args.storageLocations // []) | type == "array" and all(.[]; type == "string")))' \
         "$DEPLOYMENTS_DIR/$n.json" > /dev/null 2>&1; then
         echo "[deployments-report] MALFORMED: $DEPLOYMENTS_DIR/$n.json" >&2
-        echo "                     .factory and .resolver must be objects holding an address and" >&2
-        echo "                     .verifiers an array; see config/deployments/_template.json." >&2
+        echo "                     .factory and .resolver must be objects and .verifiers an array; addresses" >&2
+        echo "                     0x + 40 hex, versionTag 0x + 8 hex, resolver.salt 0x + 64 hex, and" >&2
+        echo "                     args.storageLocations an array of strings. See config/deployments/_template.json." >&2
+        exit 2
+    fi
+    if ! jq -e -L script/config 'include "core-fields";
+        (.explorerAddressPath | . == null or . == "" or explorer_prefix_ok)
+        and (.rmn | . == null or hex(40))
+        and (.chainId | tostring | test("^[0-9]+$")) and (.chainSelector | tostring | test("^[0-9]+$"))' \
+        "$CHAINS_DIR/$n.json" > /dev/null 2>&1; then
+        echo "[deployments-report] MALFORMED: $CHAINS_DIR/$n.json" >&2
+        echo "                     explorerAddressPath must be empty or https://host[:port][/path], rmn" >&2
+        echo "                     0x + 40 hex, and chainId and chainSelector decimal." >&2
         exit 2
     fi
 done
@@ -204,7 +222,10 @@ render() {
             [ -n "$tag" ] || continue
             any="yes"
             printf -- '- `%s` `%s`: %s\n' "$n" "$tag" "$locs"
-        done < <(jq -r '.verifiers[]? | [.versionTag, ((.args.storageLocations // []) | if length == 0 then "none recorded" else map("`" + . + "`") | join(", ") end)] | @tsv' \
+        done < <(jq -r '# A code span fenced by more backticks than the longest run inside the value.
+            def code: (([scan("`+")] | map(length) | max // 0) + 1) as $n | ("`" * $n) as $f
+                | if test("^`|`$") then "\($f) \(.) \($f)" else "\($f)\(.)\($f)" end;
+            .verifiers[]? | [.versionTag, ((.args.storageLocations // []) | if length == 0 then "none recorded" else map(code) | join(", ") end)] | @tsv' \
             "$DEPLOYMENTS_DIR/$n.json")
         [ -n "$any" ] || printf -- '- `%s`: no verifiers recorded\n' "$n"
     done

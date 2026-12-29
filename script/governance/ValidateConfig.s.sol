@@ -73,6 +73,20 @@ contract ConfigLoader {
     }
   }
 
+  /// @notice The zero addresses among router, rmn and feeTokens, e.g. "router, feeTokens[1]";
+  ///         "" when there are none.
+  function zeroCoreAddresses(
+    Types.ChainConfig memory chainConfig
+  ) public pure returns (string memory list) {
+    if (chainConfig.router == address(0)) list = _append(list, "router");
+    if (chainConfig.rmn == address(0)) list = _append(list, "rmn");
+    for (uint256 i = 0; i < chainConfig.feeTokens.length; ++i) {
+      if (chainConfig.feeTokens[i] == address(0)) {
+        list = _append(list, string.concat("feeTokens[", vm.toString(i), "]"));
+      }
+    }
+  }
+
   function _append(
     string memory list,
     string memory item
@@ -367,6 +381,20 @@ contract ValidateConfig is Script {
         }
         if (chainConfig.chainId == 0) {
           _fail(rel, string.concat("chainId is zero - run: make sync-chain CHAIN=", aliasName));
+          continue;
+        }
+        string memory zeroes = s_loader.zeroCoreAddresses(chainConfig);
+        if (bytes(zeroes).length != 0) {
+          _fail(
+            rel,
+            string.concat(
+              "zero address: ",
+              zeroes,
+              " - for router or rmn run: make sync-chain CHAIN=",
+              aliasName,
+              "; delete a zero feeTokens entry by hand, the sync keeps it"
+            )
+          );
           continue;
         }
         _pass(rel, "");
