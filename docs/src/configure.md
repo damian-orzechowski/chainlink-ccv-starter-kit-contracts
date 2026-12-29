@@ -54,7 +54,7 @@ What counts as "already matching" is per script, and matches what
 ## The lane directory is the input set
 
 `ConfigLib.listLanes()` reads `config/operator/lanes/` at run time and returns every `.json` in it
-whose name does not contain `_template` or `.example.`. There is no manifest and no
+whose name does not start with `_template` or end in `.example.json`. There is no manifest and no
 per-lane enable flag, so a file sitting in that directory is a lane that gets configured.
 The scripts filter that list by target chain, which means a leftover or experimental lane
 whose source or destination is the chain you are running against is staged alongside the
