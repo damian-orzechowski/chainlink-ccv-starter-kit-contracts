@@ -410,7 +410,10 @@ contract ApplyBpsFeeConfigTest is Test {
 
   function test_drift_stockVerifierRecordedAsBps_labelIsOneDrift() public view {
     Types.Deployment memory deployment = _recordAt("BpsFeeCommitteeVerifier", address(stock));
-    assertEq(drift.checkBpsFees(deployment, _lanes(_fee(false, 0, 0, 0)), _policies(false)), 1);
+    assertEq(
+      drift.checkBpsFees(deployment, _lanes(_fee(false, 0, 0, 0)), _policies(false, new BpsConfigLib.PricedToken[](0))),
+      1
+    );
   }
 
   /// @dev A codeless verifier is reported by checkReachability; the verifiers after it are

@@ -569,7 +569,9 @@ contract DriftCheck is Script {
       }
 
       if (!isBps) {
-        drift += _bpsDeclaredOnStockVerifier(deployment.aliasName, entry.versionTag, declaredRequireAll, priced.length != 0, laneFees);
+        drift += _bpsDeclaredOnStockVerifier(
+          deployment.aliasName, entry.versionTag, declaredRequireAll, priced.length != 0, laneFees
+        );
         continue;
       }
 
