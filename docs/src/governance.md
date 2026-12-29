@@ -85,6 +85,11 @@ So on a chain still being set up, drift exits 1 until the factory, the resolver 
 `verifiers[]` tag are deployed and every lane's config is applied. Before the chain has a
 deployment record at all, it exits 2.
 
+The factory owner is compared with `factory.roles.owner`. When that is unset, the bootstrap
+kept the deployer as owner, so drift compares against the deployer recorded in
+`config/deployments/<alias>.json` (`factory.deployer`) instead; a record with no deployer
+either is drift, since there is nothing to compare the live owner with.
+
 The resolver maps and each recorded verifier's signature configs are compared
 **closed-world**: an on-chain entry that no lane declares is drift too. For signature
 configs that means a committee on this chain's verifier for a source selector that no lane
