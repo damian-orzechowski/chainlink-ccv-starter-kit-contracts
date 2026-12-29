@@ -172,6 +172,21 @@ contract ApplyInboundImplementationUpdatesTest is CommitteeVerifierSetup {
   address internal constant OLD_VERIFIER = address(0x01D);
 
   function _destLanes() internal pure returns (Types.LaneConfig[] memory lanes) {
+  //  run: the recorded verifier is checked on-chain before it is staged
+  // ---------------------------------------------------------------------------
+
+  function _recordedVerifierError(
+    address verifierAddr,
+    string memory reason
+  ) internal pure returns (bytes memory) {
+    return bytes(
+      string.concat(
+        "ConfigLib: verifier ", vm.toString(verifierAddr), " recorded for 0x00010001 on ", DEST_ALIAS, reason
+      )
+    );
+  }
+
+  function _oneDestLane() internal pure returns (Types.LaneConfig[] memory lanes) {
     lanes = new Types.LaneConfig[](1);
     lanes[0] = _lane("zz-scratch-src-chain", DEST_ALIAS, VERSION);
   }
@@ -211,5 +226,27 @@ contract ApplyInboundImplementationUpdatesTest is CommitteeVerifierSetup {
     script.runSafe(outputAlias, DEST_ALIAS, _fixtureDeployment(DEST_ALIAS), _destLanes());
 
     assertTrue(vm.contains(vm.readFile(path), "\"data\""), "first mapping of a tag needs no override");
+  }
+
+  function test_run_revertsWhenRecordedVerifierHasNoCode() public {
+    address codeless = address(0xC0DE1E55);
+    Types.Deployment memory deployment = _fixtureDeployment(DEST_ALIAS);
+    deployment.verifiers = _verifiersOf(codeless);
+    Types.LaneConfig[] memory lanes = _oneDestLane();
+    bytes memory err = _recordedVerifierError(codeless, " has no code - deploy never landed, or wrong --rpc-url?");
+
+    vm.expectRevert(err);
+    script.runSafe("test/inbound-codeless-verifier", DEST_ALIAS, deployment, lanes);
+  }
+
+  function test_run_revertsWhenRecordedVerifierReportsAnotherTag() public {
+    _deploySecondVerifier();
+    Types.Deployment memory deployment = _fixtureDeployment(DEST_ALIAS);
+    deployment.verifiers = _verifiersOf(address(verifierV2));
+    Types.LaneConfig[] memory lanes = _oneDestLane();
+    bytes memory err = _recordedVerifierError(address(verifierV2), " reports versionTag 0x00010002");
+
+    vm.expectRevert(err);
+    script.runSafe("test/inbound-mislabeled-verifier", DEST_ALIAS, deployment, lanes);
   }
 }

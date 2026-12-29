@@ -87,9 +87,8 @@ and executes only its own leg. The one ceremony where order genuinely matters is
 ## When an RPC is required
 
 Always pass `--rpc-url`, in SAFE mode too. SAFE mode never needs a signing **key**, but
-nearly every script reads chain state to build or validate the batch — current values to
-skip what already matches, reachability, role preflights. (The one exception is
-`SetFeeAggregator`, whose calldata comes from `config/` alone.) A missing RPC reverts
+every script reads chain state to build or validate the batch — current values to
+skip what already matches, reachability, role preflights. A missing RPC reverts
 before anything is staged — `BaseScript: no code at … - wrong --rpc-url, or none
 passed?` — so it costs a re-run and nothing else. The batch's `chainId` comes from
 `config/chains/<alias>.json`, not the RPC.

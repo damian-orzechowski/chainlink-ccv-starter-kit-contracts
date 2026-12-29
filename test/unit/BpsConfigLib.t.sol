@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
+import {BpsFeeCommitteeVerifier} from "../../src/bps/BpsFeeCommitteeVerifier.sol";
 import {BpsFeeConfig} from "../../src/bps/BpsFeeConfig.sol";
 import {BpsConfigLib} from "../../src/lib/BpsConfigLib.sol";
 import {Types} from "../../src/lib/Types.sol";
+import {CommitteeVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/CommitteeVerifier.sol";
 import {Test} from "forge-std/Test.sol";
 
 /// @dev External seam: vm.expectRevert needs the revert one call deeper than the test.
@@ -29,7 +31,7 @@ contract BpsConfigHarness {
   function requireBpsVerifier(
     Types.Deployment calldata deployment,
     bytes4 tag
-  ) external pure {
+  ) external view {
     BpsConfigLib.requireBpsVerifier(deployment, tag);
   }
 }
@@ -50,10 +52,16 @@ contract BpsConfigLibTest is Test {
   string internal constant ADAPTER_B = "0x000000000000000000000000000000000000a002";
 
   BpsConfigHarness internal harness;
+  BpsFeeCommitteeVerifier internal bpsVerifier;
+  CommitteeVerifier internal stockVerifier;
 
   function setUp() public {
     vm.createDir("out/governance", true);
     harness = new BpsConfigHarness();
+    CommitteeVerifier.DynamicConfig memory dynamicConfig =
+      CommitteeVerifier.DynamicConfig({feeAggregator: address(0xFEE), allowlistAdmin: address(0)});
+    bpsVerifier = new BpsFeeCommitteeVerifier(dynamicConfig, new string[](0), address(0xdEaD), TAG);
+    stockVerifier = new CommitteeVerifier(dynamicConfig, new string[](0), address(0xdEaD), TAG);
   }
 
   // ===========================================================================
@@ -322,10 +330,71 @@ contract BpsConfigLibTest is Test {
   function test_requireBpsVerifier_rejectsAStockRecord() public {
     vm.expectRevert(
       bytes(
-        "BpsConfigLib: verifier 0x00010001 on zz-scratch is recorded as CommitteeVerifier, not BpsFeeCommitteeVerifier - bps settings apply only to a verifier deployed with make deploy-bps-verifier"
+        "BpsConfigLib: verifier 0x00010001 on zz-scratch is not a BpsFeeCommitteeVerifier - bps settings apply only to a verifier deployed with make deploy-bps-verifier"
       )
     );
     harness.requireBpsVerifier(_record("CommitteeVerifier"), TAG);
+  }
+
+  function test_requireBpsVerifier_rejectsABpsVerifierRecordedAsStock() public {
+    Types.Deployment memory deployment = _recordAt("CommitteeVerifier", address(bpsVerifier));
+    vm.expectRevert(
+      bytes(
+        string.concat(
+          "BpsConfigLib: verifier 0x00010001 at ",
+          vm.toString(address(bpsVerifier)),
+          " is recorded as CommitteeVerifier but is a BpsFeeCommitteeVerifier on-chain"
+        )
+      )
+    );
+    harness.requireBpsVerifier(deployment, TAG);
+  }
+
+  function test_requireBpsVerifier_rejectsAStockVerifierRecordedAsBps() public {
+    Types.Deployment memory deployment = _recordAt("BpsFeeCommitteeVerifier", address(stockVerifier));
+    vm.expectRevert(
+      bytes(
+        string.concat(
+          "BpsConfigLib: verifier 0x00010001 at ",
+          vm.toString(address(stockVerifier)),
+          " is recorded as BpsFeeCommitteeVerifier but is not a BpsFeeCommitteeVerifier on-chain"
+        )
+      )
+    );
+    harness.requireBpsVerifier(deployment, TAG);
+  }
+
+  function test_requireBpsVerifier_rejectsACodelessRecord() public {
+    Types.Deployment memory deployment = _recordAt("BpsFeeCommitteeVerifier", address(0xB0));
+    vm.expectRevert(
+      bytes("BpsConfigLib: no code at verifier 0x00000000000000000000000000000000000000B0 - cannot tell its kind")
+    );
+    harness.requireBpsVerifier(deployment, TAG);
+  }
+
+  /// @dev A name other than the stock or bps one is not compared: the chain decides.
+  function test_requireBpsVerifier_passesForAnotherNameOnABpsVerifier() public view {
+    harness.requireBpsVerifier(_recordAt("CustomBpsVerifier", address(bpsVerifier)), TAG);
+  }
+
+  // ===========================================================================
+  //  kind: the record's name vs the chain
+  // ===========================================================================
+
+  function test_isLiveBps_tellsTheKindsApart() public view {
+    assertTrue(BpsConfigLib.isLiveBps(address(bpsVerifier)), "bps verifier");
+    assertFalse(BpsConfigLib.isLiveBps(address(stockVerifier)), "stock verifier");
+  }
+
+  function test_kindMismatchError_emptyWhenTheNameMatchesTheChain() public pure {
+    assertEq(BpsConfigLib.kindMismatchError(_recordAt("BpsFeeCommitteeVerifier", address(0xB0)).verifiers[0], true), "");
+    assertEq(BpsConfigLib.kindMismatchError(_recordAt("CommitteeVerifier", address(0xB0)).verifiers[0], false), "");
+    assertEq(BpsConfigLib.kindMismatchError(_recordAt("", address(0xB0)).verifiers[0], false), "", "unnamed is stock");
+  }
+
+  function test_kindMismatchError_ignoresOtherNames() public pure {
+    assertEq(BpsConfigLib.kindMismatchError(_recordAt("CustomVerifier", address(0xB0)).verifiers[0], true), "");
+    assertEq(BpsConfigLib.kindMismatchError(_recordAt("CustomVerifier", address(0xB0)).verifiers[0], false), "");
   }
 
   /// @dev Records written before the contract key existed name no contract: stock.
@@ -345,13 +414,22 @@ contract BpsConfigLibTest is Test {
   //  helpers
   // ===========================================================================
 
+  /// @dev The record points at the deployed verifier of the kind it names.
   function _record(
     string memory contractName
+  ) internal view returns (Types.Deployment memory) {
+    bool bps = keccak256(bytes(contractName)) == keccak256("BpsFeeCommitteeVerifier");
+    return _recordAt(contractName, bps ? address(bpsVerifier) : address(stockVerifier));
+  }
+
+  function _recordAt(
+    string memory contractName,
+    address addr
   ) internal pure returns (Types.Deployment memory deployment) {
     deployment.aliasName = "zz-scratch";
     deployment.verifiers = new Types.VerifierDeployment[](1);
     deployment.verifiers[0].versionTag = TAG;
-    deployment.verifiers[0].addr = address(0xB0);
+    deployment.verifiers[0].addr = addr;
     deployment.verifiers[0].contractName = contractName;
   }
 
