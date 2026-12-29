@@ -4,7 +4,9 @@ pragma solidity 0.8.26;
 import {BaseScript} from "../../src/lib/BaseScript.sol";
 import {ConfigLib} from "../../src/lib/ConfigLib.sol";
 import {Types} from "../../src/lib/Types.sol";
+import {CommitteeVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/CommitteeVerifier.sol";
 import {VersionedVerifierResolver} from "@chainlink/contracts-ccip/contracts/ccvs/VersionedVerifierResolver.sol";
+import {BaseVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/components/BaseVerifier.sol";
 import {console2} from "forge-std/console2.sol";
 
 /// @title ApplyOutboundImplementationUpdates
@@ -80,6 +82,35 @@ contract ApplyOutboundImplementationUpdates is BaseScript {
     return VersionedVerifierResolver(resolver).getOutboundImplementation(destChainSelector, "") == verifier;
   }
 
+  /// @notice Reverts when the lane file records a pause (router 0x0) but `verifier`, the
+  ///         one this run would route the destination to, still has a live router for it:
+  ///         the cutover would reopen the lane. Typical mid-rotation, when the new verifier
+  ///         has another owner and `make pause-lane` paused only the routed one.
+  function requireNotReopening(
+    Types.LaneConfig memory lane,
+    address verifier
+  ) public view {
+    // No code: sends routed there revert anyway, so they cannot reopen the lane.
+    if (lane.remote.router != address(0) || verifier.code.length == 0) return;
+    (
+      BaseVerifier.RemoteChainConfigArgs memory remote,
+      // the allowlist is not this check's business
+      // forge-lint: disable-next-line(unused-return)
+    ) = CommitteeVerifier(verifier).getRemoteChainConfig(lane.dest.chainSelector);
+    require(
+      address(remote.router) == address(0),
+      string.concat(
+        "ApplyOutboundImplementationUpdates: lane ",
+        lane.name,
+        " is paused (router 0x0 in its lane file), but verifier ",
+        vm.toString(verifier),
+        " still has a live router for its destination - routing to it would reopen the lane; run make pause-lane LANE=",
+        lane.name,
+        " PAUSE_TARGET=declared first, as that verifier's owner"
+      )
+    );
+  }
+
   /// @notice The args a run would stage: one entry per lane whose SOURCE is `chainAlias`,
   ///         minus the destinations the resolver already routes to that lane's verifier.
   /// @dev No versionTag filter, unlike the verifier-scoped scripts: the resolver maps a
@@ -108,6 +139,7 @@ contract ApplyOutboundImplementationUpdates is BaseScript {
         continue;
       }
 
+      requireNotReopening(lane, verifier);
       console2.log("  lane STAGED:", lane.name);
       console2.log("    versionTag / verifier:", ConfigLib.tagToString(lane.versionTag), verifier);
       args[staged++] = VersionedVerifierResolver.OutboundImplementationArgs({

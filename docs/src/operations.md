@@ -11,7 +11,9 @@ The **only** emergency lever is outbound: `router = 0` for a destination on the 
 make pause-lane LANE=sepolia-to-base_sepolia RPC_URL=$SEPOLIA_RPC_URL OUTPUT_MODE=SAFE SAFE_ADDRESS=0x...
 ```
 
-`PauseLane` reads the destination's current on-chain config, zeroes only the router, and
+`PauseLane` targets the verifier the source resolver currently sends the lane through and,
+when it differs, the lane's `versionTag` verifier, and prints both addresses. It reads each
+one's on-chain config, zeroes only the router, and
 skips the call when it is already zero. It then writes `remoteChainConfig.router = 0x0`
 into the lane file so `apply-remote-config` keeps the pause. Commit that change. To
 resume, delete the `router` key from the lane file and run `apply-remote-config`.
@@ -76,6 +78,35 @@ While both verifiers are live they are isolated only if their **signer sets** di
 new `versionTag` does not stop a signature made for one from satisfying the other — see
 [what `versionTag` is, and is not](configuration.md#what-versiontag-is-and-is-not). Rotate
 the committee alongside the verifier if that overlap matters.
+
+### Pausing during a rotation
+
+Between steps 4 and 5 the lane file names the new verifier, but the resolver still sends
+through the old one. `make pause-lane` pauses both:
+
+- **Same owner:** both pauses go in one batch.
+- **Different owners** (for example, the new verifier is still owned by its deployer):
+  calls for different owners never share a batch, because the owner of one verifier cannot
+  execute the other's call, and the whole batch would revert with the lane still open. The
+  default run pauses only the verifier the resolver sends through, so that pause needs no
+  other signer, and prints the next command. Run it as the new verifier's owner:
+
+  ```bash
+  make pause-lane LANE=sepolia-to-base_sepolia PAUSE_TARGET=declared RPC_URL=$SEPOLIA_RPC_URL OUTPUT_MODE=SAFE SAFE_ADDRESS=<its owner>
+  ```
+
+  It writes its own batch, `pause-lane-<lane>-declared.json`. Until it executes,
+  `make drift` reports the new verifier's live router, and step 5
+  (`apply-outbound-implementations`) refuses to route the lane to it, so the cutover cannot
+  resume sends.
+
+In SAFE mode each batch is built only if `SAFE_ADDRESS` owns every verifier it pauses.
+While the lane is paused:
+
+- **To resume**, delete the `router` key from the lane file, run `apply-remote-config` for
+  the new tag, then run step 5. Sends resume through the new verifier.
+- **To abandon the rotation**, flip the lane's `versionTag` back to the old tag, delete the
+  `router` key, and run `apply-remote-config` for the old tag.
 
 ## Fee sweeping
 

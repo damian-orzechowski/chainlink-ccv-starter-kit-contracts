@@ -201,7 +201,7 @@ apply-remote-config: ## lane remoteChainConfig on the SOURCE chain's verifier | 
 	$(need-tag)
 	$(call run-script,script/configure/ApplyRemoteChainConfigUpdates.s.sol,"run(string,bytes4)",$(CHAIN) $(TAG))
 
-pause-lane:       ## stop new sends on a lane (router = 0 on the SOURCE verifier); writes the lane file, commit it | caller=owner | mode=eoa,safe
+pause-lane:       ## stop new sends on a lane (router = 0 on the SOURCE verifier); writes the lane file, commit it; PAUSE_TARGET=declared pauses a mid-rotation verifier with another owner | caller=owner | mode=eoa,safe
 	$(call run-lane-script,script/configure/PauseLane.s.sol,"run(string)",$(LANE))
 
 apply-allowlists: ## lane sender allowlists on the SOURCE chain's verifier | caller=owner-or-allowlistAdmin | mode=eoa,safe

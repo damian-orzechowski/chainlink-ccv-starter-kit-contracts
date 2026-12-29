@@ -53,7 +53,7 @@ the target does not broadcast, or broadcasts unconditionally as EOA.
 | Target | Purpose | Caller | Mode | Key inputs |
 |---|---|---|---|---|
 | `make apply-remote-config` | lane remoteChainConfig on the SOURCE chain's verifier | owner | eoa,safe | CHAIN, TAG, RPC_URL, SAFE_ADDRESS (mode=safe only) |
-| `make pause-lane` | stop new sends on a lane (router = 0 on the SOURCE verifier); writes the lane file, commit it | owner | eoa,safe | LANE, RPC_URL, SAFE_ADDRESS (mode=safe only) |
+| `make pause-lane` | stop new sends on a lane (router = 0 on the SOURCE verifier); writes the lane file, commit it; PAUSE_TARGET=declared pauses a mid-rotation verifier with another owner | owner | eoa,safe | LANE, RPC_URL, SAFE_ADDRESS (mode=safe only) |
 | `make apply-allowlists` | lane sender allowlists on the SOURCE chain's verifier | owner-or-allowlistAdmin | eoa,safe | CHAIN, TAG, RPC_URL, SAFE_ADDRESS (mode=safe only) |
 | `make apply-signature-configs` | committee signer sets on the DEST chain's verifier | owner | eoa,safe | CHAIN, TAG, RPC_URL, SAFE_ADDRESS (mode=safe only) |
 | `make set-dynamic-config` | verifier { feeAggregator, allowlistAdmin } from operator config | owner | eoa,safe | CHAIN, TAG, RPC_URL, SAFE_ADDRESS (mode=safe only) |
