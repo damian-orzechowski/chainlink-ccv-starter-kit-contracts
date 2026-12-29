@@ -10,21 +10,21 @@ import {console2} from "forge-std/console2.sol";
 
 /// @title DeployResolver
 /// @notice Deploys the VersionedVerifierResolver via CREATE2 with a
-///         FIXED salt so it gets the SAME address on every chain, and hands ownership
-///         to the CONFIGURED resolver owner (config/operator/chains/<alias>.json `resolver.roles.owner`).
+///         FIXED salt so it gets the SAME address on every chain, makes the deployer its
+///         owner, and proposes ownership to the CONFIGURED resolver owner
+///         (config/operator/chains/<alias>.json `resolver.roles.owner`).
 ///
 /// @dev The resolver has NO constructor arguments, so its CREATE2 initcode is just the
 ///      creation bytecode: nothing per-chain can perturb the address (only the salt +
 ///      compiler settings). The salt is the repo-wide `resolverSalt` in config/operator.json;
 ///      deploy with the default (release) profile so the bytecode matches everywhere.
 ///
-/// @dev Ownership. The factory (the deployer) is the resolver's initial owner. We use
-///      createAndTransferOwnership to PROPOSE ownership to the configured owner:
-///        - configured owner == deployer: the script accepts in-place, so the deployer
-///          owns it and can run the resolver config scripts directly (EOA / testing).
-///        - configured owner is another EOA / a Safe: it must call acceptOwnership()
-///          before configuring (via script/ownership/AcceptOwnership or the b- handover
-///          batch). Until then the factory remains the owner.
+/// @dev Ownership. The factory is the resolver's initial owner and can only propose a new
+///      one, so it always proposes the deployer, which accepts in the same run:
+///        - configured owner == deployer: nothing more to do.
+///        - configured owner is another EOA / a Safe: the deployer proposes it. The
+///          deployer stays the owner until that holder calls acceptOwnership() (via
+///          script/ownership/AcceptOwnership or the handover batch).
 ///
 /// Usage:
 ///   OUTPUT_MODE=EOA forge script script/deploy/DeployResolver.s.sol \
@@ -47,29 +47,12 @@ contract DeployResolver is Script {
     require(configuredOwner != address(0), "DeployResolver: resolver.roles.owner unset");
 
     address deployer = msg.sender;
-    bytes memory creationCode = type(VersionedVerifierResolver).creationCode;
 
-    // Precompute the address so parity can be asserted after deployment.
-    address predicted = CREATE2Factory(deployment.factory).computeAddress(creationCode, salt);
     console2.log("[DeployResolver] chain:", chainAlias);
     console2.log("  factory:", deployment.factory);
-    console2.log("  predicted resolver:", predicted);
 
-    // Deploy via CREATE2 and propose ownership to the configured owner.
-    vm.broadcast();
-    resolver = CREATE2Factory(deployment.factory).createAndTransferOwnership(creationCode, salt, configuredOwner);
-    require(resolver == predicted, "DeployResolver: deployed address != predicted (determinism broken)");
-    console2.log("  resolver deployed:", resolver);
-
-    if (configuredOwner == deployer) {
-      // Deployer is the configured owner: accept now so it is immediately usable.
-      vm.broadcast();
-      VersionedVerifierResolver(resolver).acceptOwnership();
-      console2.log("  owner: deployer (accepted in-place)");
-    } else {
-      console2.log("  owner PROPOSED to configured resolver.roles.owner:", configuredOwner);
-      console2.log("  (that owner must acceptOwnership() before running resolver config scripts)");
-    }
+    resolver = _deployOwnedByDeployer(deployment.factory, salt, deployer);
+    _proposeConfiguredOwner(resolver, deployer, configuredOwner);
 
     deployment.resolver = resolver;
     // No constructor args; the salt is the deploy-time input that fixed this address.
@@ -82,5 +65,42 @@ contract DeployResolver is Script {
     console2.log("  recorded ->", ConfigLib.deploymentPath(chainAlias));
     console2.log("  ACTION: confirm this matches the resolver address on other chains.");
     console2.log("  ACTION: run set-fee-aggregator; the resolver's feeAggregator is unset until then.");
+  }
+
+  /// @dev Deploys the resolver and makes the deployer its owner.
+  function _deployOwnedByDeployer(
+    address factory,
+    bytes32 salt,
+    address deployer
+  ) internal returns (address resolver) {
+    bytes memory creationCode = type(VersionedVerifierResolver).creationCode;
+
+    // Precompute the address so parity can be asserted after deployment.
+    address predicted = CREATE2Factory(factory).computeAddress(creationCode, salt);
+    console2.log("  predicted resolver:", predicted);
+
+    vm.broadcast();
+    resolver = CREATE2Factory(factory).createAndTransferOwnership(creationCode, salt, deployer);
+    require(resolver == predicted, "DeployResolver: deployed address != predicted (determinism broken)");
+    console2.log("  resolver deployed:", resolver);
+
+    vm.broadcast();
+    VersionedVerifierResolver(resolver).acceptOwnership();
+    console2.log("  owner: deployer (accepted)");
+  }
+
+  /// @dev Proposes the configured owner from the deployer. Does nothing when the deployer
+  ///      is the configured owner.
+  function _proposeConfiguredOwner(
+    address resolver,
+    address deployer,
+    address configuredOwner
+  ) internal {
+    if (configuredOwner == deployer) return;
+
+    vm.broadcast();
+    VersionedVerifierResolver(resolver).transferOwnership(configuredOwner);
+    console2.log("  owner PROPOSED to configured resolver.roles.owner:", configuredOwner);
+    console2.log("  (the deployer stays the owner until that holder calls acceptOwnership())");
   }
 }

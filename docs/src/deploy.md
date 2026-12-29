@@ -69,8 +69,9 @@ The script precomputes the address, deploys, and asserts they match:
 require(resolver == predicted, "DeployResolver: deployed address != predicted (determinism broken)");
 ```
 
-Ownership is proposed to `resolver.roles.owner`. If that is the deployer, the script accepts
-in-place so the resolver is immediately usable.
+The factory can only propose an owner, so it proposes the deployer, which accepts in the same
+run. The deployer then proposes `resolver.roles.owner` when that is another address, and stays
+the owner until that holder accepts.
 
 The resolver takes no constructor arguments, so its fee aggregator is not set at deploy: it
 stays zero on-chain until you run `make set-fee-aggregator`.
