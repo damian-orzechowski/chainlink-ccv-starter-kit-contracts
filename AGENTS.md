@@ -62,7 +62,8 @@ bytecode you actually ship, and only adds `deny = "warnings"`.
 [`config/README.md`](config/README.md): `chains/` is synced from the CCIP API, `operator.json` + `operator/`
 are the operator's, `deployments/` is written by the deploy scripts. The `ConfigLib` loader rejects any key
 outside a file's documented set, so adding a field is not a one-line change: add it to the loader in
-[`src/lib/ConfigLib.sol`](src/lib/ConfigLib.sol), to the matching `_template.json`, and to
+[`src/lib/ConfigLib.sol`](src/lib/ConfigLib.sol), to its key set in
+[`src/lib/ConfigSchemaLib.sol`](src/lib/ConfigSchemaLib.sol), to the matching `_template.json`, and to
 [Config file schema](docs/src/config-schema.md), or the file stops loading.
 
 **Every `configure` / `ownership` / `fee` run needs `OUTPUT_MODE`, and it has no default.** `EOA` broadcasts

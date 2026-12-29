@@ -4,6 +4,7 @@ pragma solidity 0.8.26;
 import {BpsFeeCommitteeVerifier} from "../bps/BpsFeeCommitteeVerifier.sol";
 import {BpsFeeConfig} from "../bps/BpsFeeConfig.sol";
 import {ConfigLib} from "./ConfigLib.sol";
+import {ConfigSchemaLib} from "./ConfigSchemaLib.sol";
 import {Types} from "./Types.sol";
 import {Vm} from "forge-std/Vm.sol";
 
@@ -104,7 +105,7 @@ library BpsConfigLib {
     entry.fee = _parseFeeConfig(vm.readFile(path), path);
   }
 
-  /// @dev Strict when present: all four keys, nothing else, each a uint16, and the same
+  /// @dev Strict when present: all four keys, each a uint16, and the same
   ///      bounds setFeeConfig enforces, so a bad policy fails at load, not on-chain.
   function _parseFeeConfig(
     string memory json,
@@ -113,20 +114,6 @@ library BpsConfigLib {
     string memory key = ".bpsFeeConfig";
     if (!vm.keyExistsJson(json, key)) return fee;
 
-    string[] memory keys = vm.parseJsonKeys(json, key);
-    for (uint256 i = 0; i < keys.length; ++i) {
-      string memory k = keys[i];
-      require(
-        _eq(k, "enabled") || _eq(k, "feeBps") || _eq(k, "minFeeUSDCents") || _eq(k, "capUSDCents"),
-        string.concat(
-          "BpsConfigLib: bpsFeeConfig in ",
-          path,
-          " has unknown key '",
-          k,
-          "' - keys are enabled, feeBps, minFeeUSDCents, capUSDCents"
-        )
-      );
-    }
     fee.enabled = vm.parseJsonBool(json, _required(json, key, "enabled", path));
     fee.feeBps = _toUint16(vm.parseJsonUint(json, _required(json, key, "feeBps", path)), "feeBps", path);
     fee.minFeeUSDCents =
@@ -200,29 +187,17 @@ library BpsConfigLib {
     }
   }
 
-  /// @dev Strict when present: each entry is exactly { token, adapter }, both non-zero,
+  /// @dev Strict when present: each entry has a non-zero token and adapter,
   ///      and a token appears once per verifier.
   function _parsePricedTokens(
     string memory json,
     string memory verifierKey,
     string memory path
   ) private view returns (PricedToken[] memory priced) {
-    uint256 count = 0;
-    while (vm.keyExistsJson(json, _pricedTokenKey(verifierKey, count))) {
-      ++count;
-    }
+    uint256 count = ConfigSchemaLib.arrayLength(json, string.concat(verifierKey, ".pricedTokens"), path);
     priced = new PricedToken[](count);
     for (uint256 i = 0; i < count; ++i) {
       string memory key = _pricedTokenKey(verifierKey, i);
-      string[] memory keys = vm.parseJsonKeys(json, key);
-      for (uint256 k = 0; k < keys.length; ++k) {
-        require(
-          _eq(keys[k], "token") || _eq(keys[k], "adapter"),
-          string.concat(
-            "BpsConfigLib: ", key, " in ", path, " has unknown key '", keys[k], "' - keys are token, adapter"
-          )
-        );
-      }
       priced[i].token = vm.parseJsonAddress(json, _required(json, key, "token", path));
       priced[i].adapter = vm.parseJsonAddress(json, _required(json, key, "adapter", path));
       require(priced[i].token != address(0), string.concat("BpsConfigLib: zero token in ", key, " in ", path));

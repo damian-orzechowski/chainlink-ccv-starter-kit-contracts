@@ -5,6 +5,7 @@ pragma solidity 0.8.26;
 // forge-lint: disable-start(unused-return)
 
 import {PriceFeedLib} from "../price-adapters/PriceFeedLib.sol";
+import {ConfigSchemaLib} from "./ConfigSchemaLib.sol";
 import {Types} from "./Types.sol";
 import {BaseVerifier} from "@chainlink/contracts-ccip/contracts/ccvs/components/BaseVerifier.sol";
 import {FinalityCodec} from "@chainlink/contracts-ccip/contracts/libraries/FinalityCodec.sol";
@@ -39,10 +40,8 @@ library ConfigLib {
   function readVersionTags() internal view returns (bytes4[] memory tags) {
     require(vm.exists(OPERATOR_PATH), string.concat("ConfigLib: missing ", OPERATOR_PATH));
     string memory json = vm.readFile(OPERATOR_PATH);
-    uint256 count = 0;
-    while (vm.keyExistsJson(json, string.concat(".versionTags[", vm.toString(count), "]"))) {
-      ++count;
-    }
+    ConfigSchemaLib.requireOperatorFile(json, OPERATOR_PATH);
+    uint256 count = ConfigSchemaLib.arrayLength(json, ".versionTags", OPERATOR_PATH);
     tags = new bytes4[](count);
     for (uint256 i = 0; i < count; ++i) {
       bytes4 tag = _parseVersionTag(json, string.concat(".versionTags[", vm.toString(i), "].tag"), OPERATOR_PATH);
@@ -68,7 +67,9 @@ library ConfigLib {
     string memory path
   ) internal view returns (bytes32 salt) {
     require(vm.exists(path), string.concat("ConfigLib: missing ", path));
-    salt = vm.parseJsonBytes32(vm.readFile(path), ".resolverSalt");
+    string memory json = vm.readFile(path);
+    ConfigSchemaLib.requireOperatorFile(json, path);
+    salt = vm.parseJsonBytes32(json, ".resolverSalt");
     require(
       salt != bytes32(0),
       string.concat("ConfigLib: resolverSalt in ", path, " is zero - set the repo-wide CREATE2 salt")
@@ -152,7 +153,7 @@ library ConfigLib {
     string memory path
   ) internal view returns (Types.ChainConfig memory chainConfig) {
     string memory json = vm.readFile(path);
-    _requireChainKeys(json, path);
+    ConfigSchemaLib.requireChainFile(json, path);
     chainConfig.aliasName = vm.parseJsonString(json, ".alias");
     chainConfig.chainId = vm.parseJsonUint(json, ".chainId");
     chainConfig.chainSelector = _toUint64(vm.parseUint(vm.parseJsonString(json, ".chainSelector")), ".chainSelector");
@@ -162,50 +163,13 @@ library ConfigLib {
     chainConfig.feeTokens = vm.parseJsonAddressArray(json, ".feeTokens");
   }
 
-  function _requireChainKeys(
-    string memory json,
-    string memory path
-  ) private pure {
-    string[] memory keys = vm.parseJsonKeys(json, ".");
-    for (uint256 i = 0; i < keys.length; ++i) {
-      string memory k = keys[i];
-      bool known = _stringsEqual(k, "alias") || _stringsEqual(k, "chainId") || _stringsEqual(k, "chainSelector")
-        || _stringsEqual(k, "router") || _stringsEqual(k, "rmn") || _stringsEqual(k, "feeTokens")
-        || _stringsEqual(k, "explorerAddressPath");
-      require(
-        known,
-        string.concat(
-          "ConfigLib: ",
-          path,
-          " has unknown key '",
-          k,
-          "' - keys are alias, chainId, chainSelector, router, rmn, feeTokens, explorerAddressPath"
-        )
-      );
-    }
-  }
-
   /// @dev Typed block, so the FinalityCodec encoding is generated rather than typed by hand.
-  ///      A misspelt key is rejected because it would otherwise read as full finality only.
   function _parseAllowedFinality(
     string memory json,
     string memory key,
     string memory path
   ) private view returns (Types.AllowedFinality memory finality) {
     require(vm.keyExistsJson(json, key), string.concat("ConfigLib: ", path, " has no ", key));
-    string[] memory keys = vm.parseJsonKeys(json, key);
-    for (uint256 i = 0; i < keys.length; ++i) {
-      require(
-        _stringsEqual(keys[i], "allowSafeTag") || _stringsEqual(keys[i], "minBlockDepth"),
-        string.concat(
-          "ConfigLib: allowedFinality in ",
-          path,
-          " has unknown key '",
-          keys[i],
-          "' - keys are allowSafeTag, minBlockDepth"
-        )
-      );
-    }
     if (vm.keyExistsJson(json, string.concat(key, ".allowSafeTag"))) {
       finality.allowSafeTag = vm.parseJsonBool(json, string.concat(key, ".allowSafeTag"));
     }
@@ -500,6 +464,7 @@ library ConfigLib {
     string memory path
   ) internal view returns (Types.LaneConfig memory lane) {
     string memory json = vm.readFile(path);
+    ConfigSchemaLib.requireLaneFile(json, path);
     lane.name = vm.parseJsonString(json, ".name");
 
     lane.source.aliasName = vm.parseJsonString(json, ".source.alias");
@@ -590,13 +555,11 @@ library ConfigLib {
     string memory path
   ) internal view returns (Types.OperatorConfig memory operator) {
     string memory json = vm.readFile(path);
+    ConfigSchemaLib.requireOperatorChainFile(json, path);
     operator.aliasName = vm.parseJsonString(json, ".alias");
 
     // Absent array == no verifiers declared yet (factory-only chains).
-    uint256 count = 0;
-    while (vm.keyExistsJson(json, _verifierConfigKey(count, ""))) {
-      ++count;
-    }
+    uint256 count = ConfigSchemaLib.arrayLength(json, ".verifiers", path);
     operator.verifiers = new Types.VerifierConfig[](count);
     for (uint256 i = 0; i < count; ++i) {
       bytes4 tag = _parseVersionTag(json, _verifierConfigKey(i, ".versionTag"), path);
@@ -633,10 +596,7 @@ library ConfigLib {
     _requireNoDuplicates(operator.factory.roles.allowlist, ".factory.roles.allowlist", path);
 
     // Absent array == no price adapters declared (chains without a bps verifier).
-    count = 0;
-    while (vm.keyExistsJson(json, _adapterConfigKey(count, ""))) {
-      ++count;
-    }
+    count = ConfigSchemaLib.arrayLength(json, ".priceAdapters", path);
     operator.priceAdapters = new Types.PriceAdapterConfig[](count);
     for (uint256 i = 0; i < count; ++i) {
       Types.PriceAdapterConfig memory a = _parsePriceAdapterConfig(json, _adapterConfigKey(i, ""), path);
@@ -686,18 +646,9 @@ library ConfigLib {
       )
     );
 
-    string[] memory keys = vm.parseJsonKeys(json, key);
-    for (uint256 i = 0; i < keys.length; ++i) {
-      string memory k = keys[i];
-      bool common = _stringsEqual(k, "contract") || _stringsEqual(k, "token") || _stringsEqual(k, "usdFeed")
-        || _stringsEqual(k, "usdMaxStaleness");
-      bool l2Only = _stringsEqual(k, "rateFeed") || _stringsEqual(k, "rateMaxStaleness")
-        || _stringsEqual(k, "sequencerUptimeFeed") || _stringsEqual(k, "gracePeriod");
-      require(
-        common || (isL2 && l2Only),
-        string.concat("ConfigLib: unknown key '", k, "' in ", key, " (", a.contractName, ") in ", path)
-      );
-    }
+    ConfigSchemaLib.requireKeys(
+      json, key, isL2 ? ConfigSchemaLib.L2_PRICE_ADAPTER_KEYS : ConfigSchemaLib.L1_PRICE_ADAPTER_KEYS, path
+    );
 
     a.token = _requiredAddress(json, key, "token", path);
     a.usdFeed = _requiredAddress(json, key, "usdFeed", path);
@@ -967,6 +918,7 @@ library ConfigLib {
     string memory path
   ) internal view returns (Types.Deployment memory deployment) {
     string memory json = vm.readFile(path);
+    ConfigSchemaLib.requireDeploymentFile(json, path);
     deployment.aliasName = vm.parseJsonString(json, ".alias");
     // Parsed strictly: every save writes the factory and resolver blocks, zeroed while
     // that contract is not deployed, so a missing key means a malformed record and must
@@ -997,10 +949,7 @@ library ConfigLib {
     }
 
     // Absent array == nothing deployed yet (records are written one contract at a time).
-    uint256 count = 0;
-    while (vm.keyExistsJson(json, _verifierEntryKey(count, ""))) {
-      ++count;
-    }
+    uint256 count = ConfigSchemaLib.arrayLength(json, ".verifiers", path);
     deployment.verifiers = new Types.VerifierDeployment[](count);
     for (uint256 i = 0; i < count; ++i) {
       bytes4 tag = _parseVersionTag(json, _verifierEntryKey(i, ".versionTag"), path);
@@ -1030,10 +979,7 @@ library ConfigLib {
     }
 
     // Absent array == none deployed (and records written before the key existed).
-    count = 0;
-    while (vm.keyExistsJson(json, _adapterEntryKey(count, ""))) {
-      ++count;
-    }
+    count = ConfigSchemaLib.arrayLength(json, ".priceAdapters", path);
     deployment.priceAdapters = new Types.PriceAdapterDeployment[](count);
     for (uint256 i = 0; i < count; ++i) {
       Types.PriceAdapterDeployment memory d = deployment.priceAdapters[i];

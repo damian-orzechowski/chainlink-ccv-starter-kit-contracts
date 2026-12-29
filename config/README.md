@@ -12,9 +12,14 @@ Each file has exactly one writer:
 | `operator/lanes/` | directed lane | per-lane config: `versionTag` (which verifier serves the lane), `remoteChainConfig` (fee, gas, payload size, optional router override), allowlist | the operator |
 | `deployments/`  | chain         | the record of deployed artifacts and their constructor args | the deploy scripts |
 
-Files starting with `_template` document the full schema; files ending in `.example.json`
+Files starting with `_template` show each file's layout, not every optional key; files ending in `.example.json`
 are illustrative. Real files are named by the chain alias (`sepolia.json`) or lane
 (`sepolia-to-base_sepolia.json`).
+
+Each file is checked when it loads. A key that `src/lib/ConfigSchemaLib.sol` does not list
+for its object fails the load, and so does a list written as anything but a JSON array. A
+misspelt optional key (`routr`, `bpsFeeConfg`) is therefore an error, not an absent key that
+takes its default.
 
 ## Fork the kit before you start
 

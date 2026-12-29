@@ -12,7 +12,7 @@ config/
   deployments/<alias>.json    per chain: recorded addresses; verifiers[] maps tag → address
 ```
 
-Files named `_template.json` document the full schema. Files ending `.example.json` are
+Files named `_template.json` show each file's layout, not every optional key. Files ending `.example.json` are
 illustrative. Real files are named after the chain alias (`sepolia.json`) or the lane
 (`sepolia-to-base_sepolia.json`).
 
