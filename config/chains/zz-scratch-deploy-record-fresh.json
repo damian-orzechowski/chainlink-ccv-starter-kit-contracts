@@ -1,0 +1,9 @@
+{
+  "alias": "zz-scratch-deploy-record-fresh",
+  "chainId": 31337,
+  "chainSelector": "1",
+  "router": "0x0000000000000000000000000000000000000000",
+  "rmn": "0x0000000000000000000000000000000000000000",
+  "feeTokens": [],
+  "explorerAddressPath": ""
+}
